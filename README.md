@@ -1,4 +1,4 @@
-### In The Wild with 477 Active Installs
+### In The Wild with 592 Active Installs
 
 FREE RAG Converter Online -- <a href="https://RAGconverter.com">RAGconverter.com</a>
 
