@@ -81,12 +81,12 @@ embassy-futures = "0.1"
 
 # The Janus core and the Track B backends. Depend on the local crates by path
 # inside the firmware; the core reaches its siblings (rusty_esp_core,
-# rusty_esp_mid-core) by git URL as usual (patched to the checkout in the
-# umbrella).
+# rusty_esp_mid-core) by published version, and so must the firmware: a git
+# URL here is a second `rusty_esp_core` in the graph (E0308 / E0271).
 rusty_esp_signal-core = { path = "../../crates/rusty_esp_signal-core", default-features = false, features = ["alloc"] }
 rusty_esp_signal-esp = { path = "../../crates/rusty_esp_signal-esp", default-features = false, features = ["esp-radio"] }
-rusty_esp_mid-core = { git = "https://github.com/Remade-With-Rust/rusty_esp_mid", version = "0.1", default-features = false, features = ["alloc"] }
-rusty_esp_core = { git = "https://github.com/Remade-With-Rust/rusty_esp_core", version = "0.1", default-features = false, features = ["alloc"] }
+rusty_esp_mid-core = { version = "0.1.2", default-features = false, features = ["alloc"] }
+rusty_esp_core = { version = "0.1.2", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = "s"
