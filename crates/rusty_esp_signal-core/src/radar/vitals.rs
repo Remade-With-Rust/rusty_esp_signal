@@ -493,7 +493,7 @@ mod tests {
             variance: 0,
         };
         let mut sum = 0u32;
-        for k in 0..56usize {
+        for (k, amp) in f.amplitude[..56].iter_mut().enumerate() {
             let base = 900.0 + ((k * 37) % 250) as f64;
             let mut v = base;
             for (i, &(hz, depth)) in rhythms.iter().enumerate() {
@@ -508,7 +508,7 @@ mod tests {
             let u = (*seed as f64 / u32::MAX as f64) * 2.0 - 1.0;
             v += u * noise;
             let a = v.round().max(0.0) as u16;
-            f.amplitude[k] = a;
+            *amp = a;
             sum += u32::from(a);
         }
         f.mean = (sum / 56) as u16;
