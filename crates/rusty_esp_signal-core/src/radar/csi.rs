@@ -636,7 +636,11 @@ impl<const W: usize> PresenceDetector<W> {
             // Population variance = E[a²] − E[a]² with the mean kept at
             // 1/W resolution: W²·var = W·Σa² − (Σa)². Then std with four
             // fractional bits: isqrt(256 · W²·var) / W = 16 · std.
-            let var_w2 = (u64::from(w) * sumsq).saturating_sub(u64::from(sum) * u64::from(sum));
+            // Never negative (Cauchy-Schwarz over the W terms both sums hold),
+            // so there is no floor to test for.
+            let square = u64::from(sum) * u64::from(sum);
+            debug_assert!(u64::from(w) * sumsq >= square, "sums of one window");
+            let var_w2 = (u64::from(w) * sumsq).wrapping_sub(square);
             // The u32 root when it fits, which for raw amplitudes (≤ 724,
             // a window std of a few units) it always does on the ledger's
             // captures -- this is the path the ELF census measured. It stops
