@@ -675,17 +675,27 @@ pub(crate) const fn isqrt_near(v: u32, near: u32) -> u32 {
 ///
 /// Only reached when `256 · W² · var` leaves `u32`, i.e. a window whose
 /// standard deviation is past ~82 amplitude units -- normalised features
-/// during motion. Thirty-two iterations of shifts and compares, no
-/// multiply; on the chip it runs on the few subcarriers in a frame that
+/// during motion. On the chip it runs on the few subcarriers in a frame that
 /// are moving that much, and never on a still room.
+///
+/// The high digits come from [`isqrt`] in one go: with `h` the least even
+/// shift that brings `v >> h` into `u32`, `isqrt(v >> h)` is exactly what the
+/// digit loop holds after those digits. The loop then takes the `h / 2` that
+/// are left -- a handful for the values above, where it used to take all
+/// twenty-odd in 64-bit arithmetic.
 #[must_use]
 pub const fn isqrt64(v: u64) -> u64 {
-    let mut rem = v;
-    let mut root: u64 = 0;
-    let mut bit: u64 = 1 << 62;
-    while bit > rem {
-        bit >>= 2;
+    let mut h = 0;
+    while v >> h > u32::MAX as u64 {
+        h += 2;
     }
+    let high = isqrt((v >> h) as u32) as u64;
+    if h == 0 {
+        return high;
+    }
+    let mut root: u64 = high << h;
+    let mut rem = v - ((high * high) << h);
+    let mut bit: u64 = 1 << (h - 2);
     while bit != 0 {
         if rem >= root + bit {
             rem -= root + bit;
@@ -701,6 +711,59 @@ pub const fn isqrt64(v: u64) -> u64 {
 #[cfg(test)]
 mod roots {
     use super::*;
+
+    /// `isqrt64` as it was: every digit in 64-bit arithmetic.
+    fn all_digits(v: u64) -> u64 {
+        let (mut rem, mut root, mut bit) = (v, 0u64, 1u64 << 62);
+        while bit > rem {
+            bit >>= 2;
+        }
+        while bit != 0 {
+            if rem >= root + bit {
+                rem -= root + bit;
+                root = (root >> 1) + bit;
+            } else {
+                root >>= 1;
+            }
+            bit >>= 2;
+        }
+        root
+    }
+
+    #[test]
+    fn isqrt64_is_the_digit_loop() {
+        let check = |v: u64| {
+            let r = isqrt64(v);
+            assert_eq!(r, all_digits(v), "v={v}");
+            assert!(u128::from(r) * u128::from(r) <= u128::from(v), "v={v}");
+        };
+        for b in 0..64 {
+            for d in 0..40u64 {
+                check((1 << b) + d);
+                check((1u64 << b).saturating_sub(d));
+                check(u64::MAX - (d << b));
+            }
+        }
+        for r in [
+            65_535u64,
+            65_536,
+            65_537,
+            1 << 20,
+            (1 << 31) + 1,
+            u32::MAX.into(),
+        ] {
+            check(r * r);
+            check(r * r - 1);
+            check(r * r + 1);
+        }
+        let mut s = 7u64;
+        for _ in 0..300_000 {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            check(s >> (s & 63));
+        }
+    }
 
     /// The guess never shows in the value.
     #[test]
