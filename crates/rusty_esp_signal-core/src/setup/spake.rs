@@ -52,7 +52,7 @@ pub(super) fn point(bytes: &[u8]) -> Result<AffinePoint> {
     let encoded = EncodedPoint::from_bytes(bytes).map_err(|_| Error::InvalidFormat)?;
     let point = Option::<AffinePoint>::from(AffinePoint::from_encoded_point(&encoded))
         .ok_or(Error::InvalidFormat)?;
-    if bool::from(ProjectivePoint::from(point).is_identity()) {
+    if bool::from(point.is_identity()) {
         return Err(Error::InvalidFormat);
     }
     Ok(point)
@@ -60,11 +60,16 @@ pub(super) fn point(bytes: &[u8]) -> Result<AffinePoint> {
 
 /// A point as 65 uncompressed bytes. The identity has no such encoding:
 /// `Crypto` (a computed `Z` or `V` that collapsed means a hostile share).
+///
+/// The affine point says which it is. Asked of the projective one, `p256`
+/// brings that and the identity to affine form to compare them: two field
+/// inversions more, 256 squarings each.
 fn encode(p: &ProjectivePoint) -> Result<[u8; SHARE_LEN]> {
-    if bool::from(p.is_identity()) {
+    let affine = p.to_affine();
+    if bool::from(affine.is_identity()) {
         return Err(Error::Crypto);
     }
-    let encoded = p.to_affine().to_encoded_point(false);
+    let encoded = affine.to_encoded_point(false);
     let mut out = [0u8; SHARE_LEN];
     out.copy_from_slice(encoded.as_bytes());
     Ok(out)
@@ -541,6 +546,18 @@ mod tests {
 
     fn s32(hex: &str) -> Scalar {
         scalar(&h(hex).try_into().unwrap()).unwrap()
+    }
+
+    /// The identity has no share encoding, whatever its projective
+    /// coordinates are.
+    #[test]
+    fn a_collapsed_point_does_not_encode() {
+        let g = ProjectivePoint::GENERATOR;
+        for p in [ProjectivePoint::IDENTITY, g - g, g * -Scalar::ONE + g] {
+            assert_eq!(encode(&p), Err(Error::Crypto));
+        }
+        let two = encode(&g.double()).unwrap();
+        assert_eq!(point(&two), Ok((g + g).to_affine()));
     }
 
     /// Two multiplications done together are the two done apart, also where
