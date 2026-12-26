@@ -574,7 +574,9 @@ impl<const W: usize> PresenceDetector<W> {
         if n == 0 || W == 0 {
             return 0;
         }
-        let w = W as u64;
+        // `W_FITS_U32_SUM` holds W to 65 536, so the window's length is a u32
+        // and every division by it can be one.
+        let w = W as u32;
         // u32: each term is at most 65 535 * 1000 / 16 = 4 095 937 (std16 is
         // an isqrt of a u32 then divided, and `mean == 0` is skipped), and
         // there are at most MAX_SUBCARRIERS = 64 of them, so the total cannot
@@ -604,7 +606,7 @@ impl<const W: usize> PresenceDetector<W> {
             // into `[u64; MAX_SUBCARRIERS]` pairs cost +28.1%, because the
             // array form read-modify-writes memory per element.
             let () = Self::W_FITS_U32_SUM;
-            let sum = u64::from(self.sum[sc]);
+            let sum = self.sum[sc];
             let sumsq = self.sumsq[sc];
             let mean = sum / w;
             if mean == 0 {
@@ -613,7 +615,7 @@ impl<const W: usize> PresenceDetector<W> {
             // Population variance = E[a²] − E[a]² with the mean kept at
             // 1/W resolution: W²·var = W·Σa² − (Σa)². Then std with four
             // fractional bits: isqrt(256 · W²·var) / W = 16 · std.
-            let var_w2 = (w * sumsq).saturating_sub(sum * sum);
+            let var_w2 = (u64::from(w) * sumsq).saturating_sub(u64::from(sum) * u64::from(sum));
             // The u32 root when it fits, which for raw amplitudes (≤ 724,
             // a window std of a few units) it always does on the ledger's
             // captures -- this is the path the ELF census measured. It stops
@@ -630,9 +632,10 @@ impl<const W: usize> PresenceDetector<W> {
                     near = isqrt_near(scaled as u32, near);
                     near
                 };
-                u64::from(root) / w
+                root / w
             } else {
-                isqrt64(scaled) / w
+                // the root of a u64 is a u32
+                isqrt64(scaled) as u32 / w
             };
             // `std16 ≤ 65 535` (an isqrt of a u32, then divided) and
             // `mean ≤ 65 535` (a sum of u16 over W, divided by W), so
@@ -640,7 +643,7 @@ impl<const W: usize> PresenceDetector<W> {
             // exact in u32. That turns a runtime 64-bit division, which is a
             // LIBCALL on a 32-bit core, into one `quou`. It ran once per
             // subcarrier on every CSI frame: ~56 libcalls at 20-50 Hz.
-            total += (std16 as u32) * 1000 / ((mean as u32) * 16);
+            total += std16 * 1000 / (mean * 16);
         }
         (total / n as u32).min(u32::from(u16::MAX)) as u16
     }
