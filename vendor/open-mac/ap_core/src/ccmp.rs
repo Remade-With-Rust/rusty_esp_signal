@@ -138,20 +138,16 @@ fn encrypt_block(key: &Aes128, block: &mut [u8; BLOCK]) {
     key.encrypt_block(GenericArray::from_mut_slice(block));
 }
 
-/// Two blocks in one call. The software AES is bitsliced: on a 32-bit core it
-/// always enciphers two blocks, and a single one is a pair with a blank.
-fn encrypt_pair(key: &Aes128, a: &mut [u8; BLOCK], b: &mut [u8; BLOCK]) {
-    let mut pair = [GenericArray::from(*a), GenericArray::from(*b)];
-    key.encrypt_blocks(&mut pair);
-    a.copy_from_slice(&pair[0]);
-    b.copy_from_slice(&pair[1]);
+/// `into ^= with`, as far as the shorter goes.
+fn xor(into: &mut [u8], with: &[u8]) {
+    for (a, b) in into.iter_mut().zip(with) {
+        *a ^= b;
+    }
 }
 
 /// One CBC-MAC step: the running value against a block, then encrypted.
 fn chain(key: &Aes128, x: &mut [u8; BLOCK], block: &[u8; BLOCK]) {
-    for (a, b) in x.iter_mut().zip(block) {
-        *a ^= b;
-    }
+    xor(x, block);
     encrypt_block(key, x);
 }
 
@@ -182,26 +178,25 @@ fn ccm(key: &Aes128, nonce: &[u8; 13], aad: &[u8], body: &mut [u8], mic: &mut [u
     // from here each block of one goes with a block of the other: the rest of
     // the additional data (22 to 30 octets of it make exactly one more block)
     // with the MIC's counter block, then every body block with its own.
-    let mut first_block = counter;
-    for (a, b) in x.iter_mut().zip(rest) {
-        *a ^= b;
-    }
-    encrypt_pair(key, &mut x, &mut first_block);
+    //
+    // Two in one call, because the software AES is bitsliced: on a 32-bit
+    // core it always enciphers two blocks, and a single one is a pair with a
+    // blank. The MAC's running value lives in the pair and is never moved.
+    let mut pair = [GenericArray::from(x), GenericArray::from(counter)];
+    xor(&mut pair[0], rest);
+    key.encrypt_blocks(&mut pair);
+    let first_block = pair[1];
     for (i, part) in body.chunks_mut(BLOCK).enumerate() {
-        let mut s = counter;
-        s[14..16].copy_from_slice(&(i as u16 + 1).to_be_bytes());
+        counter[14..16].copy_from_slice(&(i as u16 + 1).to_be_bytes());
+        pair[1] = GenericArray::from(counter);
         // the plaintext into the MAC (zero padded: nothing to add), before
         // the stream turns it into the ciphertext
-        for (a, b) in x.iter_mut().zip(&*part) {
-            *a ^= b;
-        }
-        encrypt_pair(key, &mut x, &mut s);
-        for (b, k) in part.iter_mut().zip(s) {
-            *b ^= k;
-        }
+        xor(&mut pair[0], part);
+        key.encrypt_blocks(&mut pair);
+        xor(part, &pair[1]);
     }
     for (i, m) in mic.iter_mut().enumerate().take(MIC_LEN) {
-        *m = x[i] ^ first_block[i];
+        *m = pair[0][i] ^ first_block[i];
     }
 }
 
