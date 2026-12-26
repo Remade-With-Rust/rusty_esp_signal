@@ -473,10 +473,18 @@ fn prover_keys(
 ) -> Result<Keys> {
     let y = ProjectivePoint::from(point(share_v)?);
     let share_v: &[u8; SHARE_LEN] = share_v.try_into().map_err(|_| Error::InvalidFormat)?;
-    // Z = x(Y - w0 N) and V = w1(Y - w0 N), each as the sum it is
-    let minus_w0 = -secrets.w0;
-    let z = encode(&mul_add(&y, x, &n(), &(minus_w0 * x)))?;
-    let v = encode(&mul_add(&y, &secrets.w1, &n(), &(minus_w0 * secrets.w1)))?;
+    // Z = x(Y - w0 N) and V = w1(Y - w0 N), each as the sum it is, over
+    // the same multiples of the same two points
+    let (ys, ns) = (multiples(&y), multiples(&n()));
+    let both = |k: &Scalar| {
+        let (mut k, mut l) = (k.to_bytes(), (-secrets.w0 * k).to_bytes());
+        let out = encode(&ladder([(&ys, &k), (&ns, &l)]));
+        k.zeroize();
+        l.zeroize();
+        out
+    };
+    let z = both(x)?;
+    let v = both(&secrets.w1)?;
     Ok(schedule(
         context,
         id_p,
