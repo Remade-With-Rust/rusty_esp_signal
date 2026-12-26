@@ -40,6 +40,54 @@ const N_BYTES: [u8; SHARE_LEN] = hex65(
      07d60aa6bfade45008a636337f5168c64d9bd36034808cd564490b1e656edbe7",
 );
 
+/// `2^64 · p`, `2^128 · p` and `2^192 · p` of a fixed point `p`.
+type Comb = [[u8; SHARE_LEN]; 3];
+
+/// The generator's, `M`'s and `N`'s, for [`mul_add_fixed`]. Public values; a
+/// test doubles its way to them.
+const G_COMB: Comb = [
+    hex65(
+        "040fa822bc2811aaa58492592e326e25de29493baaad651f7e90e75cb48e14db63\
+         bff44ae8f5dba80d6f4ad4bcb3df188b34b1a65050fe82f5e41124545f462ee7",
+    ),
+    hex65(
+        "04447d739beedb5e67fb982fd588c6766efc35ff7dc297eac357c84fc9d789bd85\
+         2d4825ab834131eee12e9d953a4aaff73d349b95a7fae5000c7e33c972e25b32",
+    ),
+    hex65(
+        "04a6d39677a78492762736ff8344315fc596439591a3c6b94a6cf20ffb313728be\
+         674f84749b0b881666b8babd2d27ecdf824a920c2284059bf2bab833c357f5f4",
+    ),
+];
+const M_COMB: Comb = [
+    hex65(
+        "04084fed3bf009b2e1ad4fd8fcf8032300088f001755e854bc2f9637abc5c01638\
+         f5588b2020ae84489ef522fabffdf2e0b116612f3527440899ab2f051de01578",
+    ),
+    hex65(
+        "04c75b96e8e035984157761cd20db5485551df3996ac8074b13bb0f9e6c3544a3f\
+         a103209ef1645766eb506148cd1de482fe961694af52c24e2a61458c7a3e184b",
+    ),
+    hex65(
+        "04738fd871a76410dc7538d98a70fe70d74b9e7bd72cdfe2ccf1a07931cd776deb\
+         706149e25073ed6f6cce2750dda15ec5257bf0c1643b73d4f3730bb50b32f284",
+    ),
+];
+const N_COMB: Comb = [
+    hex65(
+        "0406c26095a71cc3b8260c3a2c07580d2de2d72572188687bda369214280f7d491\
+         11320d2ee343e7c5a1445396dcf2548af9d8304bb5c952254632a4d1afb05f9b",
+    ),
+    hex65(
+        "045596860686b9182e2c1612857dd82e8e386c4c9eb78d7d748554e0a89618db28\
+         15723d885341a06cc05a317affdae7e712f57cc30c954090ba617592b671060e",
+    ),
+    hex65(
+        "049f6933f9c25146ec57028a59d6ddf0019fbc7286bccfddba235bb5af5a4d185b\
+         ce54f3dea75dc6fc76811995ee7c3f76b40fc6660ca735220773a70107bbab00",
+    ),
+];
+
 const INFO_B2D: &[u8] = b"janus-setup-v1 b2d";
 const INFO_D2B: &[u8] = b"janus-setup-v1 d2b";
 
@@ -128,6 +176,55 @@ fn mul_add(p: &ProjectivePoint, k: &Scalar, q: &ProjectivePoint, l: &Scalar) -> 
     k.zeroize();
     l.zeroize();
     out
+}
+
+/// `t[b]`: the sum of `2^(64 i) · p` over the bits `i` of `b`.
+fn comb(p: &ProjectivePoint, high: &Comb) -> [ProjectivePoint; 16] {
+    let mut t = [ProjectivePoint::IDENTITY; 16];
+    t[1] = *p;
+    for (i, bytes) in high.iter().enumerate() {
+        t[2 << i] = ProjectivePoint::from(point(bytes).expect("a multiple of a point"));
+    }
+    for b in 3usize..16 {
+        let lowest = b & b.wrapping_neg();
+        if b != lowest {
+            t[b] = t[b - lowest] + t[lowest];
+        }
+    }
+    t
+}
+
+/// Bits `i`, `i + 64`, `i + 128` and `i + 192` of a big-endian scalar, the
+/// first lowest: an index into its point's [`comb`].
+fn column(scalar: &[u8], i: usize) -> u8 {
+    (0..4).fold(0, |d, q| {
+        d | (scalar[31 - 8 * q - i / 8] >> (i % 8) & 1) << q
+    })
+}
+
+/// `p · k + q · l` for two fixed points: each scalar is four of 64 bits, and
+/// a bit of all four is one addition out of the point's [`comb`]. So 63
+/// doublings do for what [`mul_add`] needs 252. Like it, the same operations
+/// in the same order whatever the scalars are.
+fn mul_add_fixed(
+    (p, p_high): (&ProjectivePoint, &Comb),
+    k: &Scalar,
+    (q, q_high): (&ProjectivePoint, &Comb),
+    l: &Scalar,
+) -> ProjectivePoint {
+    let (ps, qs) = (comb(p, p_high), comb(q, q_high));
+    let (mut k, mut l) = (k.to_bytes(), l.to_bytes());
+    let mut acc = ProjectivePoint::IDENTITY;
+    for i in (0..64).rev() {
+        if i != 63 {
+            acc = acc.double();
+        }
+        acc += select(&ps, column(&k, i));
+        acc += select(&qs, column(&l, i));
+    }
+    k.zeroize();
+    l.zeroize();
+    acc
 }
 
 fn m() -> ProjectivePoint {
@@ -300,7 +397,12 @@ impl Prover {
     }
 
     fn with_scalar(secrets: Secrets, context: Context, x: Scalar) -> Result<Self> {
-        let share_p = encode(&mul_add(&ProjectivePoint::GENERATOR, &x, &m(), &secrets.w0))?;
+        let share_p = encode(&mul_add_fixed(
+            (&ProjectivePoint::GENERATOR, &G_COMB),
+            &x,
+            (&m(), &M_COMB),
+            &secrets.w0,
+        ))?;
         Ok(Prover {
             secrets,
             x,
@@ -431,10 +533,10 @@ fn respond_inner(
 ) -> Result<Response> {
     let x = ProjectivePoint::from(point(share_p)?);
     let share_p: &[u8; SHARE_LEN] = share_p.try_into().map_err(|_| Error::InvalidFormat)?;
-    let share_v = encode(&mul_add(
-        &ProjectivePoint::GENERATOR,
+    let share_v = encode(&mul_add_fixed(
+        (&ProjectivePoint::GENERATOR, &G_COMB),
         &y,
-        &n(),
+        (&n(), &N_COMB),
         &verifier.w0,
     ))?;
     // Z = y(X - w0 M), as the sum it is
@@ -558,6 +660,43 @@ mod tests {
         }
         let two = encode(&g.double()).unwrap();
         assert_eq!(point(&two), Ok((g + g).to_affine()));
+    }
+
+    /// The combs' points are the fixed points doubled 64 times and again, and
+    /// a sum over quartered scalars is the sum over whole ones.
+    #[test]
+    fn quartered_scalars_are_whole_ones() {
+        let g = ProjectivePoint::GENERATOR;
+        for (p, high) in [(g, &G_COMB), (m(), &M_COMB), (n(), &N_COMB)] {
+            let mut doubled = p;
+            for bytes in high {
+                doubled = (0..64).fold(doubled, |p, _| p.double());
+                assert_eq!(doubled, ProjectivePoint::from(point(bytes).unwrap()));
+            }
+        }
+        let mut s = s32("bb8e1bbcf3c48f62c08db243652ae55d3e5586053fca77102994f23ad95491b3");
+        let two_64 = (0..64).fold(Scalar::ONE, |s, _| s.double());
+        let two_128 = (0..128).fold(Scalar::ONE, |s, _| s.double());
+        let mut scalars = std::vec![
+            Scalar::ZERO,
+            Scalar::ONE,
+            -Scalar::ONE,
+            two_128,
+            two_128 - Scalar::ONE,
+            two_128 * two_64 - Scalar::ONE,
+            two_64,
+        ];
+        for _ in 0..12 {
+            s = s * s + Scalar::ONE;
+            scalars.push(s);
+        }
+        for (i, k) in scalars.iter().enumerate() {
+            let l = &scalars[(5 * i + 3) % scalars.len()];
+            for (q, high) in [(m(), &M_COMB), (n(), &N_COMB)] {
+                let got = mul_add_fixed((&g, &G_COMB), k, (&q, high), l);
+                assert_eq!(got, g * k + q * l, "{i}");
+            }
+        }
     }
 
     /// Two multiplications done together are the two done apart, also where
