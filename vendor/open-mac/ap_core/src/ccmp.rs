@@ -138,6 +138,15 @@ fn encrypt_block(key: &Aes128, block: &mut [u8; BLOCK]) {
     key.encrypt_block(GenericArray::from_mut_slice(block));
 }
 
+/// Two blocks in one call. The software AES is bitsliced: on a 32-bit core it
+/// always enciphers two blocks, and a single one is a pair with a blank.
+fn encrypt_pair(key: &Aes128, a: &mut [u8; BLOCK], b: &mut [u8; BLOCK]) {
+    let mut pair = [GenericArray::from(*a), GenericArray::from(*b)];
+    key.encrypt_blocks(&mut pair);
+    a.copy_from_slice(&pair[0]);
+    b.copy_from_slice(&pair[1]);
+}
+
 /// One CBC-MAC step: the running value against a block, then encrypted.
 fn chain(key: &Aes128, x: &mut [u8; BLOCK], block: &[u8; BLOCK]) {
     for (a, b) in x.iter_mut().zip(block) {
@@ -160,32 +169,33 @@ fn ccm(key: &Aes128, nonce: &[u8; 13], aad: &[u8], body: &mut [u8], mic: &mut [u
     // enough for the two-octet length)
     let mut block = [0u8; BLOCK];
     block[..2].copy_from_slice(&(aad.len() as u16).to_be_bytes());
-    let first = aad.len().min(BLOCK - 2);
-    block[2..2 + first].copy_from_slice(&aad[..first]);
+    let (head, rest) = aad.split_at(aad.len().min(BLOCK - 2));
+    block[2..2 + head.len()].copy_from_slice(head);
     chain(key, &mut x, &block);
-    for rest in aad[first..].chunks(BLOCK) {
-        block = [0u8; BLOCK];
-        block[..rest.len()].copy_from_slice(rest);
-        chain(key, &mut x, &block);
-    }
-
-    // the body, zero padded
-    for part in body.chunks(BLOCK) {
-        block = [0u8; BLOCK];
-        block[..part.len()].copy_from_slice(part);
-        chain(key, &mut x, &block);
-    }
 
     // the counter blocks: the first encrypts the MIC, the rest the body
     let mut counter = [0u8; BLOCK];
     counter[0] = 0x01;
     counter[1..14].copy_from_slice(nonce);
+
+    // The MAC's chain and the counter's stream do not wait for each other, so
+    // from here each block of one goes with a block of the other: the rest of
+    // the additional data (22 to 30 octets of it make exactly one more block)
+    // with the MIC's counter block, then every body block with its own.
     let mut first_block = counter;
-    encrypt_block(key, &mut first_block);
+    for (a, b) in x.iter_mut().zip(rest) {
+        *a ^= b;
+    }
+    encrypt_pair(key, &mut x, &mut first_block);
     for (i, part) in body.chunks_mut(BLOCK).enumerate() {
         let mut s = counter;
         s[14..16].copy_from_slice(&(i as u16 + 1).to_be_bytes());
-        encrypt_block(key, &mut s);
+        // the plaintext into the MAC (zero padded: nothing to add), before
+        // the stream turns it into the ciphertext
+        for (a, b) in x.iter_mut().zip(&*part) {
+            *a ^= b;
+        }
+        encrypt_pair(key, &mut x, &mut s);
         for (b, k) in part.iter_mut().zip(s) {
             *b ^= k;
         }
@@ -221,6 +231,86 @@ pub fn encapsulate(frame: &mut [u8], temporal_key: &[u8; 16]) -> Result<(), Refu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCM as it was, one block at a time: the MAC over the whole plaintext,
+    /// then the counter over it again.
+    fn ccm_in_two_passes(key: &Aes128, nonce: &[u8; 13], aad: &[u8], body: &mut [u8]) -> [u8; 8] {
+        let mut x = [0u8; BLOCK];
+        x[0] = 0x59;
+        x[1..14].copy_from_slice(nonce);
+        x[14..16].copy_from_slice(&(body.len() as u16).to_be_bytes());
+        encrypt_block(key, &mut x);
+        let mut block = [0u8; BLOCK];
+        block[..2].copy_from_slice(&(aad.len() as u16).to_be_bytes());
+        let first = aad.len().min(BLOCK - 2);
+        block[2..2 + first].copy_from_slice(&aad[..first]);
+        chain(key, &mut x, &block);
+        for rest in aad[first..].chunks(BLOCK) {
+            block = [0u8; BLOCK];
+            block[..rest.len()].copy_from_slice(rest);
+            chain(key, &mut x, &block);
+        }
+        for part in body.chunks(BLOCK) {
+            block = [0u8; BLOCK];
+            block[..part.len()].copy_from_slice(part);
+            chain(key, &mut x, &block);
+        }
+        let mut counter = [0u8; BLOCK];
+        counter[0] = 0x01;
+        counter[1..14].copy_from_slice(nonce);
+        let mut first_block = counter;
+        encrypt_block(key, &mut first_block);
+        for (i, part) in body.chunks_mut(BLOCK).enumerate() {
+            let mut s = counter;
+            s[14..16].copy_from_slice(&(i as u16 + 1).to_be_bytes());
+            encrypt_block(key, &mut s);
+            for (b, k) in part.iter_mut().zip(s) {
+                *b ^= k;
+            }
+        }
+        core::array::from_fn(|i| x[i] ^ first_block[i])
+    }
+
+    /// Every body length over four blocks, every layout (a fourth address,
+    /// QoS), keys and contents that differ: the same frame, octet for octet.
+    #[test]
+    fn a_pair_at_a_time_is_the_same_ccm() {
+        const LONGEST: usize = 32 + HEADER_LEN + 70 + MIC_LEN;
+        let mut seed = 5u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for round in 0..2_000usize {
+            let body_len = round % 71;
+            let (qos, addr4) = (round & 1 != 0, round & 2 != 0);
+            let header = 24 + if addr4 { 6 } else { 0 } + if qos { 2 } else { 0 };
+            let n = header + HEADER_LEN + body_len + MIC_LEN;
+            let mut f = [0u8; LONGEST];
+            f.fill_with(&mut next);
+            f[0] = if qos { 0x88 } else { 0x08 };
+            f[1] = 0x40 | if addr4 { 0x03 } else { 0x02 };
+            let tk: [u8; 16] = core::array::from_fn(|_| next());
+
+            let mut want = f;
+            let l = layout(&f[..n]).unwrap();
+            let mut aad = [0u8; AAD_MAX];
+            let aad_len = additional_data(&f[..n], &l, &mut aad);
+            let pn = packet_number(&f[header..header + HEADER_LEN]);
+            let nonce = nonce(&f[..n], &l, pn);
+            let key = Aes128::new(GenericArray::from_slice(&tk));
+            let at = header + HEADER_LEN;
+            let mic =
+                ccm_in_two_passes(&key, &nonce, &aad[..aad_len], &mut want[at..at + body_len]);
+            want[n - MIC_LEN..n].copy_from_slice(&mic);
+
+            encapsulate(&mut f[..n], &tk).unwrap();
+            assert_eq!(
+                f, want,
+                "round {round}: body {body_len} qos {qos} addr4 {addr4}"
+            );
+        }
+    }
 
     const BODY: usize = 40;
     /// The widest frame these build: a QoS header, the CCMP header, the body
