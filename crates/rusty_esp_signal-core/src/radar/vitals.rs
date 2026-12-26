@@ -343,17 +343,29 @@ impl<const N: usize> VitalsEstimator<N> {
         }
         let mut used = 0u32;
         let mut x = [0i16; N];
+        // In time order the ring is two runs: from the oldest sample to the
+        // end, then from the start. Walking them needs no `% N` per sample.
+        let (newer, older) = self.ring.split_at(self.next.min(N));
         for sc in 0..n_sc {
             // The subcarrier's series in time order, mean removed. The mean
             // is the thing normalised features hold near 1 024 and a body
             // does not move; what is left is the rhythm and the noise.
-            let mut sum: i64 = 0;
-            for f in 0..N {
-                sum += i64::from(self.ring[(self.next + f) % N][sc]);
+            let (first, then) = x.split_at_mut(older.len());
+            let mut sum = 0i32;
+            for (run, rows) in [(first, older), (then, newer)] {
+                for (slot, row) in run.iter_mut().zip(rows) {
+                    *slot = row[sc];
+                    sum = sum.wrapping_add(i32::from(row[sc]));
+                }
             }
-            let mean = (sum / N as i64) as i32;
-            for (f, slot) in x.iter_mut().enumerate() {
-                let v = i32::from(self.ring[(self.next + f) % N][sc]) - mean;
+            // 65 535 samples of an i16 fit an i32; no window is near that
+            let mean = if N <= 65_535 {
+                sum / N as i32
+            } else {
+                (x.iter().map(|&v| i64::from(v)).sum::<i64>() / N as i64) as i32
+            };
+            for slot in &mut x {
+                let v = i32::from(*slot) - mean;
                 *slot = v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             }
             if self.config.highpass > 1 {
