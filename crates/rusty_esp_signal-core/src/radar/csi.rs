@@ -146,6 +146,9 @@ impl CsiFrame<'_> {
             variance: 0,
         };
         let mut sum: u32 = 0;
+        // Where the next root starts: the last one taken. A channel is smooth
+        // across subcarriers, so it is a few percent off.
+        let mut near: u32 = 128;
         // The valid entries come in CONTIGUOUS ranges, so each range is one
         // slice: a bounds check per range instead of two per subcarrier, and
         // the `2 * k` scaling becomes the walk itself.
@@ -156,8 +159,13 @@ impl CsiFrame<'_> {
             for p in self.iq[2 * r.start..2 * r.end].chunks_exact(2) {
                 let im = i32::from(p[0]);
                 let re = i32::from(p[1]);
-                // |i|,|q| ≤ 128 → 16 · (i² + q²) ≤ 524 288; isqrt ≤ 724.
-                let a = isqrt((16 * (im * im + re * re)) as u32);
+                // |i|,|q| ≤ 128 → 16 · (i² + q²) ≤ 524 288; the root ≤ 724,
+                // and at least 4 unless both are zero.
+                let v = (16 * (im * im + re * re)) as u32;
+                let a = if v == 0 { 0 } else { isqrt_near(v, near) };
+                if a != 0 {
+                    near = a;
+                }
                 f.amplitude[f.count as usize] = a as u16;
                 f.count += 1;
                 sum += a;
@@ -632,6 +640,27 @@ impl<const W: usize> PresenceDetector<W> {
 /// D0, 2026-09-02), at the path this module always had.
 pub use rusty_esp_dsp::int::isqrt;
 
+/// [`isqrt`]`(v)` for `v > 0`, by Newton's iteration from `near >= 2`: any
+/// guess, and the better it is the fewer steps.
+///
+/// One step from ANY positive start lands at or above `floor(sqrt(v))` (the
+/// mean of `x` and `v / x` is never below their geometric mean), and from
+/// there the iteration descends to it. So the guess decides the cost and
+/// never the value. `isqrt` has no guess and builds one from `v`'s bit
+/// length, which on a core with no count-leading-zeros instruction (the C6's
+/// RV32IMAC) costs more than the root does from a neighbour's.
+pub(crate) const fn isqrt_near(v: u32, near: u32) -> u32 {
+    debug_assert!(v > 0 && near >= 2);
+    let mut x = (near + v / near) / 2;
+    loop {
+        let y = (x + v / x) / 2;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
 /// `floor(sqrt(v))` for a `u64`, digit by digit.
 ///
 /// Only reached when `256 · W² · var` leaves `u32`, i.e. a window whose
@@ -657,6 +686,34 @@ pub const fn isqrt64(v: u64) -> u64 {
         bit >>= 2;
     }
     root
+}
+
+#[cfg(test)]
+mod roots {
+    use super::*;
+
+    /// The guess never shows in the value.
+    #[test]
+    fn a_root_from_any_neighbour_is_the_root() {
+        // every value an amplitude can take, from guesses good and bad
+        for v in (1..=32_768u32).map(|s| 16 * s) {
+            let want = isqrt(v);
+            for near in [2, 4, 128, 724, want.max(2), want + 1, 65_535, 1 << 31] {
+                assert_eq!(isqrt_near(v, near), want, "v={v} near={near}");
+            }
+        }
+        let mut s = 1u32;
+        for _ in 0..200_000 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (s >> (s & 31)).max(1);
+            assert_eq!(isqrt_near(v, (s >> 7).max(2)), isqrt(v), "v={v}");
+        }
+        for v in [1, 2, 3, 4, u32::MAX - 1, u32::MAX] {
+            for near in [2, 3, 65_535, 65_536, u32::MAX / 2] {
+                assert_eq!(isqrt_near(v, near), isqrt(v), "v={v} near={near}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
