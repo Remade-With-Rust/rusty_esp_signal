@@ -382,6 +382,7 @@ impl<const N: usize> VitalsEstimator<N> {
             // does for every rhythm on a normalised frame (an rms deviation
             // under 3 276 at N = 200, where the level itself is 1 024).
             let narrow = energy <= i64::from(i32::MAX);
+            let rho = Rho::<N>::new(energy);
             for (i, lag) in (lo_ext..=hi_ext).enumerate() {
                 // r[lag], corrected for the shrinking overlap so a long lag
                 // is not penalised for having fewer terms: r · N / (N − lag).
@@ -390,8 +391,7 @@ impl<const N: usize> VitalsEstimator<N> {
                 } else {
                     dot_i16(&x[..N - lag], &x[lag..])
                 };
-                let rho = r * 1000 * N as i64 / ((N - lag) as i64 * energy);
-                summed[i] += rho.clamp(-2000, 2000) as i32;
+                summed[i] += rho.permille(r, lag);
             }
         }
         if used == 0 {
@@ -466,6 +466,61 @@ impl<const N: usize> VitalsEstimator<N> {
     }
 }
 
+/// `r · 1000 · N / ((N − lag) · energy)`, clamped to ±2 000: a lag's sum of
+/// products as permille of the series' own energy, corrected for the overlap.
+///
+/// Numerator and denominator are both past `u32`, and a 64-bit division is a
+/// library call on a 32-bit core, once per lag per subcarrier. But
+/// `|r| ≤ energy`, so the quotient is at most `1000 · N / (N − lag)`: thirteen
+/// bits at the shortest overlap taken here, which the leading bits of both
+/// sides give to within one. A remainder taken in full then settles it, so the value is exact.
+struct Rho<const N: usize> {
+    energy: i64,
+    /// The shift that brings `N · energy` under 2^20; `None` when the energy
+    /// is not a u32 and everything is left to the long division.
+    shift: Option<u32>,
+}
+
+impl<const N: usize> Rho<N> {
+    fn new(energy: i64) -> Self {
+        let shift = u32::try_from(energy).ok().filter(|_| N <= 4_000).map(|e| {
+            let whole = N as u64 * u64::from(e);
+            (64 - whole.leading_zeros()).saturating_sub(20)
+        });
+        Rho { energy, shift }
+    }
+
+    fn permille(&self, r: i64, lag: usize) -> i32 {
+        let left = N - lag;
+        // An overlap under an eighth of the window would leave the leading
+        // bits of its denominator too few.
+        match self.shift {
+            Some(s) if left * 8 >= N => {
+                // |r| ≤ energy < 2^32, and N ≤ 4 000 holds 1000 · N to 2^22
+                let num = u64::from(r.unsigned_abs() as u32) * u64::from(1000 * N as u32);
+                let den = left as u64 * u64::from(self.energy as u32);
+                // `N · energy >> s` is under 2^20, so `num >> s` is under
+                // 1000 · 2^20 and both are u32s.
+                let mut q = (num >> s) as u32 / (den >> s) as u32;
+                let rem = num.wrapping_sub(u64::from(q) * den) as i64;
+                if rem < 0 {
+                    q -= 1;
+                } else if rem as u64 >= den {
+                    q += 1;
+                }
+                let q = q.min(2000) as i32;
+                if r < 0 { -q } else { q }
+            }
+            _ => self.long(r, lag),
+        }
+    }
+
+    fn long(&self, r: i64, lag: usize) -> i32 {
+        let rho = r * 1000 * N as i64 / ((N - lag) as i64 * self.energy);
+        rho.clamp(-2000, 2000) as i32
+    }
+}
+
 /// `Σ a[i] · b[i]` where the caller knows `Σ a² ≤ i32::MAX` and the same of
 /// `b`: exact, without the carry a 64-bit accumulator costs a 32-bit core at
 /// every term.
@@ -523,6 +578,56 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// The short division is the long one for every sum a series can have.
+    #[test]
+    fn a_short_rho_is_the_long_one() {
+        fn check<const N: usize>(seed: u64) {
+            let mut s = seed;
+            let mut next = || {
+                s = s
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                s >> 16
+            };
+            for round in 0..60_000u64 {
+                let energy = match round % 8 {
+                    0 => 1 + next() % 40,
+                    1 => u64::from(u32::MAX) - next() % 40,
+                    2 => 1 << (round / 8 % 34),
+                    _ => 1 + (next() >> (16 + next() % 32)),
+                };
+                let rho = Rho::<N>::new(energy as i64);
+                let lag = (next() % N as u64) as usize;
+                let left = (N - lag) as i64;
+                // any |r| ≤ energy, and the ones where the quotient turns over
+                let k = (next() % 2_002) as i64;
+                let turn = k * left * energy as i64 / (1000 * N as i64);
+                for r in [
+                    (next() % (energy + 1)) as i64,
+                    energy as i64,
+                    0,
+                    turn,
+                    turn + 1,
+                    turn - 1,
+                ] {
+                    let r = r.min(energy as i64);
+                    for r in [r, -r] {
+                        assert_eq!(
+                            rho.permille(r, lag),
+                            rho.long(r, lag),
+                            "N={N} energy={energy} lag={lag} r={r}"
+                        );
+                    }
+                }
+            }
+        }
+        check::<2>(1);
+        check::<30>(2);
+        check::<200>(3);
+        check::<250>(4);
+        check::<4000>(5);
+    }
 
     /// The narrow sum is the wide one wherever its caller may use it, up to
     /// the bound itself.
