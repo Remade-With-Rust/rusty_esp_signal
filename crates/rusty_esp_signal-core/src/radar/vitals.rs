@@ -376,10 +376,20 @@ impl<const N: usize> VitalsEstimator<N> {
                 continue;
             }
             used += 1;
+            // Cauchy-Schwarz: at every lag, and after every term, the sum of
+            // products is at most the energy. So an energy that fits an i32
+            // says an i32 accumulator is exact, for all the lags at once. It
+            // does for every rhythm on a normalised frame (an rms deviation
+            // under 3 276 at N = 200, where the level itself is 1 024).
+            let narrow = energy <= i64::from(i32::MAX);
             for (i, lag) in (lo_ext..=hi_ext).enumerate() {
                 // r[lag], corrected for the shrinking overlap so a long lag
                 // is not penalised for having fewer terms: r · N / (N − lag).
-                let r = dot_i16(&x[..N - lag], &x[lag..]);
+                let r = if narrow {
+                    i64::from(dot_narrow(&x[..N - lag], &x[lag..]))
+                } else {
+                    dot_i16(&x[..N - lag], &x[lag..])
+                };
                 let rho = r * 1000 * N as i64 / ((N - lag) as i64 * energy);
                 summed[i] += rho.clamp(-2000, 2000) as i32;
             }
@@ -456,6 +466,24 @@ impl<const N: usize> VitalsEstimator<N> {
     }
 }
 
+/// `Σ a[i] · b[i]` where the caller knows `Σ a² ≤ i32::MAX` and the same of
+/// `b`: exact, without the carry a 64-bit accumulator costs a 32-bit core at
+/// every term.
+fn dot_narrow(a: &[i16], b: &[i16]) -> i32 {
+    let (mut a, mut b) = (a.chunks_exact(4), b.chunks_exact(4));
+    let mut r = 0i32;
+    for (x, y) in a.by_ref().zip(b.by_ref()) {
+        r += i32::from(x[0]) * i32::from(y[0]);
+        r += i32::from(x[1]) * i32::from(y[1]);
+        r += i32::from(x[2]) * i32::from(y[2]);
+        r += i32::from(x[3]) * i32::from(y[3]);
+    }
+    for (&x, &y) in a.remainder().iter().zip(b.remainder()) {
+        r += i32::from(x) * i32::from(y);
+    }
+    r
+}
+
 /// Subtract a centred moving average of `m` samples from `x`, in place.
 ///
 /// The edges use the average over what is inside the series. `m` even is
@@ -495,6 +523,44 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// The narrow sum is the wide one wherever its caller may use it, up to
+    /// the bound itself.
+    #[test]
+    fn the_narrow_dot_is_the_wide_one_under_the_energy_bound() {
+        let mut s = 3u32;
+        let mut next = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 16) as i16
+        };
+        let mut used = 0;
+        for round in 0..4_000usize {
+            let n = 1 + round % 251;
+            let shift = round % 15;
+            let mut x: Vec<i16> = (0..n).map(|_| next() >> shift).collect();
+            if round % 9 == 0 {
+                x.fill(if round % 2 == 0 { i16::MIN } else { 46 });
+            }
+            if sum_sq_i16(&x) > i64::from(i32::MAX) {
+                continue;
+            }
+            used += 1;
+            for lag in [0, 1, 2, 3, n / 2, n - 1] {
+                let (a, b) = (&x[..n - lag.min(n)], &x[lag.min(n)..]);
+                assert_eq!(
+                    i64::from(dot_narrow(a, b)),
+                    dot_i16(a, b),
+                    "n={n} lag={lag}"
+                );
+            }
+        }
+        assert!(used > 1_000, "{used} series were in range");
+        // the most a series can hold: 32 767² + 32 767² < 2^31
+        assert_eq!(
+            dot_narrow(&[i16::MAX; 2], &[i16::MAX; 2]),
+            2 * 32_767 * 32_767
+        );
+    }
 
     /// A frame of normalised-scale amplitudes: each subcarrier its own
     /// static level near 1 024, modulated by a rhythm with its own depth
