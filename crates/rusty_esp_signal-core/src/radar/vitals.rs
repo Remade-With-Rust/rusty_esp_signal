@@ -263,6 +263,8 @@ impl<const N: usize> VitalsEstimator<N> {
     pub fn reset(&mut self) {
         self.filled = 0;
         self.next = 0;
+        // the frames of a sample not yet whole belong to the old window too
+        self.acc = [0; MAX_SUBCARRIERS];
         self.acc_n = 0;
         self.count = 0;
         self.since_update = 0;
@@ -588,6 +590,37 @@ mod tests {
         let last = out.last().unwrap();
         assert!((i32::from(last.bpm_x10) - 720).abs() <= 15, "{last:?}");
         assert!(last.accepted, "{last:?}");
+    }
+
+    /// A sample is the mean of `decim` frames. The frames of one a reset
+    /// interrupts belong to the old window: they are not in the new one's
+    /// first sample, whoever asked for the reset.
+    #[test]
+    fn a_reset_mid_sample_leaves_nothing_behind() {
+        let cfg = VitalsConfig::breathing(50);
+        let series = |est: &mut VitalsEstimator<200>| {
+            let mut seed = 7u32;
+            (0..1_100u64)
+                .filter_map(|n| {
+                    let mut f = frame(n as f64 / 50.0, &[(0.25, 0.03)], 4.0, &mut seed);
+                    f.count = 52;
+                    est.push(&f, Micros(n * 20_000))
+                })
+                .collect::<Vec<_>>()
+        };
+        let fresh = series(&mut VitalsEstimator::new(cfg));
+        assert!(!fresh.is_empty());
+        for asked in [true, false] {
+            let mut est = VitalsEstimator::<200>::new(cfg);
+            let mut seed = 1u32;
+            for n in 0..3 {
+                est.push(&frame(0.0, &[], 0.0, &mut seed), Micros(n));
+            }
+            if asked {
+                est.reset();
+            }
+            assert_eq!(series(&mut est), fresh, "reset() called: {asked}");
+        }
     }
 
     #[test]
