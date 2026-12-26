@@ -124,9 +124,12 @@ fn one_packet_is_laid_out_as_ieee80211_lays_it_out() {
     }
 }
 
+/// One MSDU: (DA, SA, ether type, payload).
+type Msdu = ([u8; 6], [u8; 6], u16, Vec<u8>);
+
 /// The station's receive path, up to the MSDUs: what `handle_data_rx`
-/// forwards, as (DA, SA, ether type, payload).
-fn received(mpdu: &[u8]) -> Vec<([u8; 6], [u8; 6], u16, Vec<u8>)> {
+/// forwards.
+fn received(mpdu: &[u8]) -> Vec<Msdu> {
     let generic = GenericFrame::new(mpdu, false).unwrap();
     let frame = generic
         .parse_to_typed::<DataFrame<'_, &[u8]>>()
