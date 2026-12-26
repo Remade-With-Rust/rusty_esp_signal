@@ -16,7 +16,7 @@ use rusty_esp_core::error::{Error, Result};
 use rusty_esp_core::hal::Rng;
 use rusty_esp_mid_core::setup as mid_setup;
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
 use zeroize::Zeroize;
 
 use super::seal::{Opener, Sealer};
@@ -68,6 +68,61 @@ fn encode(p: &ProjectivePoint) -> Result<[u8; SHARE_LEN]> {
     let mut out = [0u8; SHARE_LEN];
     out.copy_from_slice(encoded.as_bytes());
     Ok(out)
+}
+
+/// The multiples `0 · p .. 15 · p`.
+fn multiples(p: &ProjectivePoint) -> [ProjectivePoint; 16] {
+    let mut t = [ProjectivePoint::IDENTITY; 16];
+    t[1] = *p;
+    for i in 2..16 {
+        t[i] = if i % 2 == 0 {
+            t[i / 2].double()
+        } else {
+            t[i - 1] + p
+        };
+    }
+    t
+}
+
+/// `t[digit]`, read by looking at every entry: neither the addresses nor the
+/// branches say which one was wanted.
+fn select(t: &[ProjectivePoint; 16], digit: u8) -> ProjectivePoint {
+    let mut out = ProjectivePoint::IDENTITY;
+    for (i, entry) in (0u8..).zip(t) {
+        out.conditional_assign(entry, i.ct_eq(&digit));
+    }
+    out
+}
+
+/// The sum of the products `point · scalar`, one for every term: the point as
+/// its [`multiples`], the scalar as big-endian bytes, as many in every term.
+///
+/// A multiplication on its own is four doublings and an addition for every
+/// four bits; done together, one run of doublings serves every term. The same
+/// operations run in the same order whatever the scalars are, and the
+/// multiples are read by [`select`], as `p256`'s own multiplication does it.
+fn ladder<const N: usize>(terms: [(&[ProjectivePoint; 16], &[u8]); N]) -> ProjectivePoint {
+    let mut acc = ProjectivePoint::IDENTITY;
+    for i in 0..2 * terms[0].1.len() {
+        if i > 0 {
+            for _ in 0..4 {
+                acc = acc.double();
+            }
+        }
+        for (table, scalar) in &terms {
+            acc += select(table, scalar[i / 2] >> (4 - 4 * (i % 2)) & 15);
+        }
+    }
+    acc
+}
+
+/// `p · k + q · l`.
+fn mul_add(p: &ProjectivePoint, k: &Scalar, q: &ProjectivePoint, l: &Scalar) -> ProjectivePoint {
+    let (mut k, mut l) = (k.to_bytes(), l.to_bytes());
+    let out = ladder([(&multiples(p), &k), (&multiples(q), &l)]);
+    k.zeroize();
+    l.zeroize();
+    out
 }
 
 fn m() -> ProjectivePoint {
@@ -240,7 +295,7 @@ impl Prover {
     }
 
     fn with_scalar(secrets: Secrets, context: Context, x: Scalar) -> Result<Self> {
-        let share_p = encode(&(ProjectivePoint::GENERATOR * x + m() * secrets.w0))?;
+        let share_p = encode(&mul_add(&ProjectivePoint::GENERATOR, &x, &m(), &secrets.w0))?;
         Ok(Prover {
             secrets,
             x,
@@ -311,9 +366,10 @@ fn prover_keys(
 ) -> Result<Keys> {
     let y = ProjectivePoint::from(point(share_v)?);
     let share_v: &[u8; SHARE_LEN] = share_v.try_into().map_err(|_| Error::InvalidFormat)?;
-    let t = y - n() * secrets.w0;
-    let z = encode(&(t * x))?;
-    let v = encode(&(t * secrets.w1))?;
+    // Z = x(Y - w0 N) and V = w1(Y - w0 N), each as the sum it is
+    let minus_w0 = -secrets.w0;
+    let z = encode(&mul_add(&y, x, &n(), &(minus_w0 * x)))?;
+    let v = encode(&mul_add(&y, &secrets.w1, &n(), &(minus_w0 * secrets.w1)))?;
     Ok(schedule(
         context,
         id_p,
@@ -370,8 +426,14 @@ fn respond_inner(
 ) -> Result<Response> {
     let x = ProjectivePoint::from(point(share_p)?);
     let share_p: &[u8; SHARE_LEN] = share_p.try_into().map_err(|_| Error::InvalidFormat)?;
-    let share_v = encode(&(ProjectivePoint::GENERATOR * y + n() * verifier.w0))?;
-    let z = encode(&((x - m() * verifier.w0) * y))?;
+    let share_v = encode(&mul_add(
+        &ProjectivePoint::GENERATOR,
+        &y,
+        &n(),
+        &verifier.w0,
+    ))?;
+    // Z = y(X - w0 M), as the sum it is
+    let z = encode(&mul_add(&x, &y, &m(), &-(verifier.w0 * y)))?;
     let v = encode(&(ProjectivePoint::from(verifier.l) * y))?;
     y.zeroize();
     let keys = schedule(context, id_p, id_v, share_p, &share_v, &z, &v, &verifier.w0);
@@ -479,6 +541,31 @@ mod tests {
 
     fn s32(hex: &str) -> Scalar {
         scalar(&h(hex).try_into().unwrap()).unwrap()
+    }
+
+    /// Two multiplications done together are the two done apart, also where
+    /// a scalar is 0 or -1, where the points are equal or opposite, and where
+    /// the sum is the identity.
+    #[test]
+    fn together_is_the_sum_of_apart() {
+        let g = ProjectivePoint::GENERATOR;
+        let mut points = std::vec![g, -g, m(), n(), g + m()];
+        let mut scalars = std::vec![Scalar::ZERO, Scalar::ONE, -Scalar::ONE];
+        let mut s = s32("bb8e1bbcf3c48f62c08db243652ae55d3e5586053fca77102994f23ad95491b3");
+        for i in 0..6 {
+            s = s * s + Scalar::ONE;
+            scalars.push(s);
+            points.push(points[i] * s);
+        }
+        for (i, p) in points.iter().enumerate() {
+            for (j, q) in points.iter().enumerate() {
+                for t in 0..scalars.len() {
+                    let (k, l) = (scalars[t], scalars[(t + i + 2 * j) % scalars.len()]);
+                    assert_eq!(mul_add(p, &k, q, &l), p * &k + q * &l, "{i} {j} {t}");
+                }
+            }
+        }
+        assert_eq!(mul_add(&g, &s, &g, &-s), ProjectivePoint::IDENTITY);
     }
 
     /// RFC 9383 Appendix C, the P256-SHA256-HKDF-SHA256-HMAC-SHA256 vector,
