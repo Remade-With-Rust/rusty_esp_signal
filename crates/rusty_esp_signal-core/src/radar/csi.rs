@@ -581,6 +581,9 @@ impl<const W: usize> PresenceDetector<W> {
         // pass 262 139 968. A u64 add on this core is add + carry-test + a
         // move, once per subcarrier, for range that cannot be reached.
         let mut total: u32 = 0;
+        // The last root taken, where the next starts (`isqrt_near`): the
+        // subcarriers of one room wander alike.
+        let mut near: u32 = 1 << 12;
         for sc in 0..n {
             // Both totals are already correct -- `push` carried them in as
             // the window slid. What used to be W multiply-accumulates per
@@ -620,7 +623,14 @@ impl<const W: usize> PresenceDetector<W> {
             // replica at its peaks. A u64 root takes the rest, exactly.
             let scaled = 256 * var_w2;
             let std16 = if scaled <= u64::from(u32::MAX) {
-                u64::from(isqrt(scaled as u32)) / w
+                let root = if scaled == 0 {
+                    0
+                } else {
+                    // `scaled` is a multiple of 256, so a root is at least 16
+                    near = isqrt_near(scaled as u32, near);
+                    near
+                };
+                u64::from(root) / w
             } else {
                 isqrt64(scaled) / w
             };
