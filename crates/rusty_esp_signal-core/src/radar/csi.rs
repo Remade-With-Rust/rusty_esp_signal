@@ -268,6 +268,20 @@ impl Features {
         }
         out.mean = (sum / n32) as u16;
         let mean = i32::from(out.mean);
+        // Every frame of `features` has total ≤ 64 · 724, so this arm is the
+        // one that runs. With total ≤ 65 535 no `a · 1024 · n` above wrapped,
+        // so the ratios are ≥ 0 and their sum S is at most 1024 · n ≤ 65 536.
+        // `Σ (a − mean)² ≤ Σ a² − n · mean² ≤ S² − n · mean²`: under 2^32 for
+        // S ≤ 65 535, and 2^32 − 2^26 for S = 65 536 (n = 64, mean = 1024).
+        if total <= 65_535 {
+            let mut ss: u32 = 0;
+            for &a in &out.amplitude[..n] {
+                let d = i32::from(a) - mean;
+                ss += (d as u32).wrapping_mul(d as u32);
+            }
+            out.variance = ss / n32;
+            return out;
+        }
         let mut ss: u64 = 0;
         for &a in &out.amplitude[..n] {
             let d = i64::from(i32::from(a) - mean).unsigned_abs();
@@ -731,6 +745,51 @@ mod roots {
             bit >>= 2;
         }
         root
+    }
+
+    /// The variance in `u32` is the variance in `u64`, for frames of every
+    /// width: noise, one subcarrier alone, flat ones, and totals past the
+    /// range the short form is used in.
+    #[test]
+    fn a_narrow_variance_is_the_wide_one() {
+        let mut s = 11u32;
+        let mut next = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            s >> 16
+        };
+        for round in 0..40_000usize {
+            let n = 1 + round % MAX_SUBCARRIERS;
+            let mut f = Features {
+                amplitude: [0; MAX_SUBCARRIERS],
+                count: n as u8,
+                mean: 0,
+                variance: 0,
+            };
+            let top = [2, 182, 725, 1_100, 65_536][round / 64 % 5];
+            for a in &mut f.amplitude[..n] {
+                *a = (next() % top) as u16;
+            }
+            match round / 320 % 4 {
+                0 => {
+                    // everything on one subcarrier: the widest spread there is
+                    f.amplitude = [0; MAX_SUBCARRIERS];
+                    f.amplitude[round % n] = 1 + (next() % 65_535) as u16;
+                }
+                1 => f.amplitude[..n].fill(1 + (next() % top) as u16 % 1_023),
+                _ => {}
+            }
+            let out = f.normalised();
+            if f.amplitude[..n].iter().all(|&a| a == 0) {
+                assert_eq!(out, f);
+                continue;
+            }
+            let ss: u64 = out.amplitude[..n]
+                .iter()
+                .map(|&a| (i64::from(a) - i64::from(out.mean)).pow(2) as u64)
+                .sum();
+            let want = (ss / n as u64).min(u64::from(u32::MAX));
+            assert_eq!(u64::from(out.variance), want, "round {round}");
+        }
     }
 
     #[test]
