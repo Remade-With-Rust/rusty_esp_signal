@@ -383,7 +383,15 @@ impl<const N: usize> VitalsEstimator<N> {
             // under 3 276 at N = 200, where the level itself is 1 024).
             let narrow = energy <= i64::from(i32::MAX);
             let rho = Rho::<N>::new(energy);
-            for (i, lag) in (lo_ext..=hi_ext).enumerate() {
+            let mut lag = lo_ext;
+            while lag <= hi_ext {
+                if narrow && hi_ext - lag >= 3 {
+                    for (j, r) in (lag..).zip(four_dots_narrow(&x, lag)) {
+                        summed[j - lo_ext] += rho.permille(i64::from(r), j);
+                    }
+                    lag += 4;
+                    continue;
+                }
                 // r[lag], corrected for the shrinking overlap so a long lag
                 // is not penalised for having fewer terms: r · N / (N − lag).
                 let r = if narrow {
@@ -391,7 +399,8 @@ impl<const N: usize> VitalsEstimator<N> {
                 } else {
                     dot_i16(&x[..N - lag], &x[lag..])
                 };
-                summed[i] += rho.permille(r, lag);
+                summed[lag - lo_ext] += rho.permille(r, lag);
+                lag += 1;
             }
         }
         if used == 0 {
@@ -539,6 +548,65 @@ fn dot_narrow(a: &[i16], b: &[i16]) -> i32 {
     r
 }
 
+/// [`dot_narrow`] of `x` with itself at the lags `lag .. lag + 4`, on the same
+/// terms; `lag + 3 < x.len()`.
+///
+/// A sum of its own loads every sample twice for each lag. Neighbouring lags
+/// want the same ones: a sample is loaded once here for four lags, and so is
+/// its partner, which the next lag needs a step later. Each lag's products
+/// are still added oldest first, so each running sum stays under the energy.
+fn four_dots_narrow(x: &[i16], lag: usize) -> [i32; 4] {
+    let n = x.len() - lag - 3;
+    let late = &x[lag..];
+    let (mut r0, mut r1, mut r2, mut r3) = (0i32, 0i32, 0i32, 0i32);
+    // the partners at hand: of the next sample, at the first three lags
+    let (mut y0, mut y1, mut y2) = (i32::from(late[0]), i32::from(late[1]), i32::from(late[2]));
+    let (mut a, mut b) = (&x[..n], &late[3..]);
+    while let (Some((p, a_rest)), Some((q, b_rest))) =
+        (a.split_first_chunk::<4>(), b.split_first_chunk::<4>())
+    {
+        let (v, y3) = (i32::from(p[0]), i32::from(q[0]));
+        r0 += v * y0;
+        r1 += v * y1;
+        r2 += v * y2;
+        r3 += v * y3;
+        let (v, y4) = (i32::from(p[1]), i32::from(q[1]));
+        r0 += v * y1;
+        r1 += v * y2;
+        r2 += v * y3;
+        r3 += v * y4;
+        let (v, y5) = (i32::from(p[2]), i32::from(q[2]));
+        r0 += v * y2;
+        r1 += v * y3;
+        r2 += v * y4;
+        r3 += v * y5;
+        let (v, y6) = (i32::from(p[3]), i32::from(q[3]));
+        r0 += v * y3;
+        r1 += v * y4;
+        r2 += v * y5;
+        r3 += v * y6;
+        (y0, y1, y2) = (y4, y5, y6);
+        (a, b) = (a_rest, b_rest);
+    }
+    for (&v, &y3) in a.iter().zip(b) {
+        let (v, y3) = (i32::from(v), i32::from(y3));
+        r0 += v * y0;
+        r1 += v * y1;
+        r2 += v * y2;
+        r3 += v * y3;
+        (y0, y1, y2) = (y1, y2, y3);
+    }
+    // the shorter lags overlap by up to three samples more
+    let (v0, v1, v2) = (i32::from(x[n]), i32::from(x[n + 1]), i32::from(x[n + 2]));
+    r0 += v0 * y0;
+    r0 += v1 * y1;
+    r0 += v2 * y2;
+    r1 += v0 * y1;
+    r1 += v1 * y2;
+    r2 += v0 * y2;
+    [r0, r1, r2, r3]
+}
+
 /// Subtract a centred moving average of `m` samples from `x`, in place.
 ///
 /// The edges use the average over what is inside the series. `m` even is
@@ -660,6 +728,22 @@ mod tests {
             }
         }
         assert!(used > 1_000, "{used} series were in range");
+        // four lags at once are the four alone, for every length and lag
+        for n in 4..=40usize {
+            let x: Vec<i16> = (0..n).map(|_| next() >> 3).collect();
+            for lag in 1..=n - 4 {
+                let four = four_dots_narrow(&x, lag);
+                for (l, r) in (lag..).zip(four) {
+                    assert_eq!(i64::from(r), dot_i16(&x[..n - l], &x[l..]), "n={n} lag={l}");
+                }
+            }
+        }
+        for lag in [1, 2, 60, 96, 199, 246] {
+            let x: Vec<i16> = (0..250).map(|_| next() >> 4).collect();
+            for (l, r) in (lag..).zip(four_dots_narrow(&x, lag)) {
+                assert_eq!(i64::from(r), dot_i16(&x[..250 - l], &x[l..]), "lag={l}");
+            }
+        }
         // the most a series can hold: 32 767² + 32 767² < 2^31
         assert_eq!(
             dot_narrow(&[i16::MAX; 2], &[i16::MAX; 2]),
