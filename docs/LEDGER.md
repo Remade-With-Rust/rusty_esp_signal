@@ -2506,3 +2506,101 @@ said "not held": it counted the boot banner (`rst:0x15`, the monitor
 attaching) as a reset; it now looks only after the access point is up.
 NOT Wi-Fi
 certified.
+
+## Fewer instructions on the chip's paths, and five bugs (2026-12-26)
+
+The instrument: an RV32IMAC interpreter that counts retired instructions
+exactly, and callgrind on x86-64, over twelve benches built from one source
+against every commit: the CSI cell's chain on the two Cuenca captures
+(presence; amplitude and phase fused), the vitals estimators on the
+synthetic captures (N = 200 breathing, N = 250 heart), both halves of the
+setup handshake, CCMP over a download and over small frames, the link's
+handshake and its frames, and awkward i8 input (dead subcarriers, spikes,
+gain steps). Each prints a digest of its outputs; every digest is the one of
+the commit before the round. opt-level `s` is what the firmwares ship.
+
+| bench | s, before | s, after | | 3 | z | x86-64, s |
+|---|---|---|---|---|---|---|
+| presence, empty room | 7,600,404 | 5,007,656 | -34.11 % | -29.87 % | -37.79 % | -17.43 % |
+| presence, walk | 8,048,031 | 5,087,427 | -36.79 % | -33.70 % | -39.91 % | -19.53 % |
+| amplitude and phase, walk | 9,147,034 | 6,518,982 | -28.73 % | -25.28 % | -31.54 % | -10.39 % |
+| breathing, N = 200 | 54,245,646 | 20,465,772 | -62.27 % | -62.73 % | -58.61 % | -22.42 % |
+| heart, N = 250 | 50,569,107 | 22,597,171 | -55.31 % | -55.60 % | -52.44 % | -19.37 % |
+| setup, device half | 36,002,290 | 21,673,453 | -39.80 % | -43.85 % | -40.95 % | -39.89 % |
+| setup, browser half | 36,000,249 | 23,533,671 | -34.63 % | -40.24 % | -36.48 % | -35.20 % |
+| CCMP, a download | 23,170,016 | 12,256,386 | -47.10 % | -46.93 % | -47.15 % | -14.27 % |
+| CCMP, small frames | 3,099,273 | 1,892,344 | -38.94 % | -39.24 % | -38.04 % | -12.33 % |
+| link handshake | 41,586,483 | 41,586,483 | same | same | +0.22 % | same |
+| link frames | 1,486,274 | 1,486,274 | same | same | same | same |
+| awkward i8 input | 18,826,906 | 9,345,203 | -50.36 % | -50.73 % | -46.06 % | -20.97 % |
+
+The link's handshake and frames are controls: this round did not touch them.
+
+| commit | instructions at `s`, RV32 |
+|---|---|
+| **Roots that started from nothing** | |
+| csi: a subcarrier's amplitude root starts from its neighbour's | -14.75 % (presence, empty room), -13.92 % (presence, walk), -9.13 % (amplitude and phase, walk), -6.08 % (breathing, N = 200), -4.15 % (heart, N = 250) |
+| csi, phase: the wander's roots start from the neighbour's too | -12.81 % (presence, empty room), -12.03 % (presence, walk), -13.24 % (amplitude and phase, walk) |
+| csi: a u64 root takes its high digits from the u32 root | -0.97 % (presence, empty room), -6.72 % (presence, walk), -3.41 % (amplitude and phase, walk), -43.59 % (awkward i8 input) |
+| **64-bit arithmetic for values that fit 32** | |
+| csi: the wander's divisions are u32 | -5.30 % (presence, empty room), -5.40 % (presence, walk), -3.13 % (amplitude and phase, walk) |
+| phase: the least-squares residual walked in one u32 | -0.22 % (amplitude and phase, walk) |
+| csi: `normalised` sums its variance in u32 | -3.21 % (presence, empty room), -3.16 % (presence, walk), -1.89 % (amplitude and phase, walk), -1.04 % (breathing, N = 200), -0.70 % (heart, N = 250) |
+| csi: one product and one carry slide the wander's squares | -0.44 % (presence, empty room), -0.43 % (presence, walk), -0.25 % (amplitude and phase, walk) |
+| csi: no floor under a variance that cannot be negative | -1.92 % (presence, empty room), -1.90 % (presence, walk), -1.07 % (amplitude and phase, walk) |
+| **The vitals window, work per lag and per sample** | |
+| vitals: the window read as two runs, summed in i32 | -1.97 % (breathing, N = 200), -2.89 % (heart, N = 250) |
+| vitals: an autocorrelation in permille by a short division | -35.47 % (breathing, N = 200), -32.96 % (heart, N = 250) |
+| vitals: products added in i32 where the energy says they fit | -5.88 % (breathing, N = 200), -1.75 % (heart, N = 250) |
+| vitals: four lags of the autocorrelation in one pass | -31.83 % (breathing, N = 200), -26.57 % (heart, N = 250) |
+| **CCMP, the cipher's second block** | |
+| ap_core: CCMP enciphers its MAC block with its counter block | -44.32 % (CCMP, a download), -36.77 % (CCMP, small frames) |
+| ap_core: CCMP's running MAC stays in the cipher's pair | -5.00 % (CCMP, a download), -3.43 % (CCMP, small frames) |
+| **Setup, points and doublings** | |
+| setup: two multiplications share their doublings | -21.84 % (setup, device half), -13.67 % (setup, browser half) |
+| setup: ask the affine point whether it is the identity | -11.60 % (setup, device half), -12.24 % (setup, browser half) |
+| setup: a comb for the products of two fixed points | -12.86 % (setup, device half), -11.83 % (setup, browser half) |
+| setup: the prover's Z and V read the same multiples | -2.14 % (setup, browser half) |
+
+At opt-level 3 the only cost is +0.07 % for the u64 root in an empty room. At
+`z` that step costs +3.19 % there and the comb +0.22 % on the link's handshake, by a
+different choice of what to inline. On x86-64, where 64-bit arithmetic is one
+instruction, some steps cost: the short division +7.0 % and +6.0 % of the
+vitals benches, the i32 products +2.3 % and +1.1 %, the carried squares +2.0 %
+of presence, the wander's roots +4.4 % of the awkward input, the phase
+residual +0.28 %. Every bench but that handshake is still below where it
+began, in all four configurations.
+
+Bugs, each with a test (or CI's own gate) seen to fail without the fix:
+
+- `VitalsEstimator::reset`, also the one a change of layout causes, kept the
+  frames of the sample it interrupted, and the next window's first sample
+  held them as well: the first estimate after a reset read confidence 181
+  (not accepted) where a fresh estimator reads 996.
+- Five firmwares did not build (E0308, E0271): ten manifests named
+  `rusty_esp_core` and `rusty_esp_mid-core` by git URL while this repo's
+  crates take them from crates.io, so the graph held two of each. By
+  published version now; `tests/firmware_siblings.rs` reads the manifests, and
+  the four C6 ones build again (`xiao-s3-open-link` was not built here).
+- CI's clippy and rustfmt failures: a range loop in the vitals tests, a
+  tuple type in `host-tests/air/tests/station_ht.rs`, and drift in its
+  `ccmp.rs`.
+
+Reported, not fixed: RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5 under
+`elliptic-curve` 0.13). The fixed release needs `p256` 0.14, which
+`rusty_esp_mid-core` and this repo must take together, so `cargo deny` stays
+red until then. No exception was added. Three advisories against
+`serde_json` 1.0.151, none reachable here, are gone from the workspace's lock
+(1.0.157); the firmwares' own locks still name the older one.
+
+Refuted, with numbers, so they are not tried again: `Ring::pop` reading the
+frame instead of taking it (-0.02 % of the presence chain); the raw I/Q
+copied straight into the frame in `ingest` (+1.54 %: the frame is then moved
+once more); CCMP's XOR a word at a time (-1.09 % at `s` but +2.9 % at 3 and
++6.2 % at `z`; once the MAC stays in the pair, -0.6 % without it); the
+single-lag product's blocks by `split_first_chunk` (+0.94 % and +4.94 % of
+the vitals benches, where `chunks_exact` gives -5.88 % and -1.75 %), though
+the four-lag pass wants it (with `chunks_exact` it costs +18.5 % at `z`).
+`batch_normalize` for Z and V does not compile in `p256` 0.13.
+Not done: a comb for the link's ephemeral key, because a product that patches
+in a `p256` with a generator table already has the better one.
