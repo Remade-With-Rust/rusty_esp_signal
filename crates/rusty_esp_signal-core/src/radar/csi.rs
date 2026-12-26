@@ -534,8 +534,15 @@ impl<const W: usize> PresenceDetector<W> {
         let slot = &mut self.ring[self.next];
         for (sc, (&new, old)) in amps.iter().zip(slot[..amps.len()].iter_mut()).enumerate() {
             let (o, x) = (u32::from(*old), u32::from(new));
-            self.sum[sc] = self.sum[sc] - o + x;
-            self.sumsq[sc] = self.sumsq[sc] - u64::from(o * o) + u64::from(x * x);
+            // `x² − o²` is one product, and modulo 2^32 it needs no sign: the
+            // difference of two u16 squares is under 2^32 either way, so the
+            // 2^32 that a negative one is short of is `x < o`. One carry
+            // where taking a square out and putting one in are two.
+            let step = x.wrapping_sub(o);
+            self.sum[sc] = self.sum[sc].wrapping_add(step);
+            self.sumsq[sc] = self.sumsq[sc]
+                .wrapping_add(u64::from(step.wrapping_mul(x + o)))
+                .wrapping_sub(u64::from(x < o) << 32);
             *old = new;
         }
         self.next = (self.next + 1) % W;
@@ -905,6 +912,35 @@ mod carried_sums {
                 fresh.wander(),
                 "history leaked into the window at count={count}"
             );
+        }
+    }
+
+    /// After every push both sums are what adding the ring up gives, with the
+    /// whole u16 range stepping up and down through each slot.
+    #[test]
+    fn carried_sums_are_the_ring_added_up() {
+        const W: usize = 7;
+        let mut d = PresenceDetector::<W>::new(Config::default());
+        for k in 0..400u32 {
+            let mut f = feats([52, 64, 9][k as usize / 60 % 3], k);
+            for (i, a) in f.amplitude[..f.count as usize].iter_mut().enumerate() {
+                match (k as usize * 5 + i) % 11 {
+                    0 => *a = 0,
+                    1 | 2 => *a = u16::MAX,
+                    3 => *a = 1,
+                    _ => {}
+                }
+            }
+            d.push(&f, Micros(u64::from(k) * 20_000));
+            for sc in 0..MAX_SUBCARRIERS {
+                let column = d.ring.iter().map(|row| u64::from(row[sc]));
+                assert_eq!(
+                    u64::from(d.sum[sc]),
+                    column.clone().sum::<u64>(),
+                    "{k}/{sc}"
+                );
+                assert_eq!(d.sumsq[sc], column.map(|a| a * a).sum::<u64>(), "{k}/{sc}");
+            }
         }
     }
 
