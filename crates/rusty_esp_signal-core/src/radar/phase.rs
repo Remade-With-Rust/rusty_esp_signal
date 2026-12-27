@@ -270,8 +270,7 @@ impl CsiFrame<'_> {
         let mut sku: i64 = 0;
         for (k, &v) in u[..n].iter().enumerate() {
             su += i64::from(v);
-            // k ≤ 63 and |v| < 2^21: the product is an i32, the sum is not
-            sku += i64::from(k as i32 * v);
+            sku += k as i64 * i64::from(v);
         }
         let den = nn * skk - sk * sk; // > 0 for n ≥ 2
         let slope_q16 = ((nn * sku - sk * su) << 16) / den;
@@ -281,15 +280,12 @@ impl CsiFrame<'_> {
             phase: [0; MAX_SUBCARRIERS],
             count: n as u8,
         };
-        // The residual is `(u << 16) − slope · k − intercept` in Q16, back to
-        // whole binary radians (the shift rounds toward −∞) and onto the
-        // circle. The circle keeps bits 16 to 31 of it and nothing above, and
-        // sums and products mod 2^32 have those bits right: so one u32 walks
-        // the line, where the i64 formed it anew per subcarrier.
-        let mut line = icpt_q16 as u32;
-        for (p, &v) in out.phase.iter_mut().zip(&u[..n]) {
-            *p = (((v as u32) << 16).wrapping_sub(line) >> 16) as i16;
-            line = line.wrapping_add(slope_q16 as u32);
+        for (k, &v) in u[..n].iter().enumerate() {
+            let resid_q16 = (i64::from(v) << 16) - slope_q16 * k as i64 - icpt_q16;
+            // Back to whole binary radians, then onto the circle. The
+            // arithmetic shift rounds toward −∞ uniformly, which a wrap does
+            // not care about.
+            out.phase[k] = (resid_q16 >> 16) as i16;
         }
         Ok(out)
     }
