@@ -207,6 +207,53 @@ fn ccm(key: &Aes128, nonce: &[u8; 13], aad: &[u8], body: &mut [u8], mic: &mut [u
 /// octets of room at the end. On return the body is ciphertext and those
 /// octets hold the MIC, so the frame can be transmitted naming no key slot.
 pub fn encapsulate(frame: &mut [u8], temporal_key: &[u8; 16]) -> Result<(), Refused> {
+    seal(frame, &schedule(temporal_key))
+}
+
+/// [`encapsulate`], keeping the round keys of the last temporal key it was
+/// given: a run of frames to one station expands its key once. A frame under
+/// another key expands that one and keeps it instead, so the caller has
+/// nothing to invalidate when a key changes.
+pub struct Encapsulator {
+    temporal_key: [u8; 16],
+    round_keys: Aes128,
+}
+
+impl Encapsulator {
+    /// With `temporal_key` expanded.
+    #[must_use]
+    pub fn new(temporal_key: &[u8; 16]) -> Self {
+        Self {
+            temporal_key: *temporal_key,
+            round_keys: schedule(temporal_key),
+        }
+    }
+
+    /// [`encapsulate`]: the same frame, the same refusals.
+    pub fn encapsulate(
+        &mut self,
+        frame: &mut [u8],
+        temporal_key: &[u8; 16],
+    ) -> Result<(), Refused> {
+        // every octet compared, whichever differ
+        let differ = self
+            .temporal_key
+            .iter()
+            .zip(temporal_key)
+            .fold(0, |d, (a, b)| d | (a ^ b));
+        if core::hint::black_box(differ) != 0 {
+            self.temporal_key = *temporal_key;
+            self.round_keys = schedule(temporal_key);
+        }
+        seal(frame, &self.round_keys)
+    }
+}
+
+fn schedule(temporal_key: &[u8; 16]) -> Aes128 {
+    Aes128::new(GenericArray::from_slice(temporal_key))
+}
+
+fn seal(frame: &mut [u8], key: &Aes128) -> Result<(), Refused> {
     let l = layout(frame)?;
     let body_len = frame.len() - l.header - HEADER_LEN - MIC_LEN;
     if body_len > u16::MAX as usize {
@@ -216,10 +263,9 @@ pub fn encapsulate(frame: &mut [u8], temporal_key: &[u8; 16]) -> Result<(), Refu
     let aad_len = additional_data(frame, &l, &mut aad);
     let pn = packet_number(&frame[l.header..l.header + HEADER_LEN]);
     let nonce = nonce(frame, &l, pn);
-    let key = Aes128::new(GenericArray::from_slice(temporal_key));
     let (_, body_and_mic) = frame.split_at_mut(l.header + HEADER_LEN);
     let (body, mic) = body_and_mic.split_at_mut(body_len);
-    ccm(&key, &nonce, &aad[..aad_len], body, mic);
+    ccm(key, &nonce, &aad[..aad_len], body, mic);
     Ok(())
 }
 
@@ -304,6 +350,36 @@ mod tests {
                 f, want,
                 "round {round}: body {body_len} qos {qos} addr4 {addr4}"
             );
+        }
+    }
+
+    /// One [`Encapsulator`] over frames whose keys change, come back and
+    /// differ in a single bit: always what [`encapsulate`] makes of the frame,
+    /// refusals too.
+    #[test]
+    fn a_kept_schedule_is_never_another_keys() {
+        let mut seed = 9u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let mut keys: [[u8; 16]; 4] = [[0; 16]; 4];
+        keys[1..].fill_with(|| core::array::from_fn(|_| next()));
+        let mut kept = Encapsulator::new(&keys[0]);
+        for round in 0..4_000usize {
+            let mut f = [0u8; 26 + HEADER_LEN + 40 + MIC_LEN];
+            f.fill_with(&mut next);
+            f[0] = [0x08, 0x88, 0x88, 0x00][usize::from(next()) % 4];
+            f[1] = [0x42, 0x42, 0x42, 0x02][usize::from(next()) % 4];
+            let n = f.len() - usize::from(next()) % 60;
+            let which = usize::from(next()) % 4;
+            if round % 5 == 0 {
+                keys[which][usize::from(next()) % 16] ^= 1 << (next() % 8);
+            }
+            let mut want = f;
+            let expect = encapsulate(&mut want[..n], &keys[which]);
+            assert_eq!(kept.encapsulate(&mut f[..n], &keys[which]), expect);
+            assert_eq!(f, want, "round {round}");
         }
     }
 
