@@ -711,6 +711,11 @@ pub(crate) const fn isqrt_near(v: u32, near: u32) -> u32 {
 /// digit loop holds after those digits. The loop then takes the `h / 2` that
 /// are left -- a handful for the values above, where it used to take all
 /// twenty-odd in 64-bit arithmetic.
+///
+/// Out of line: inlined, its loops take registers from the subcarrier loop of
+/// `compute_wander`, which pays for them on every subcarrier of a still room
+/// and never comes here.
+#[inline(never)]
 #[must_use]
 pub const fn isqrt64(v: u64) -> u64 {
     let mut h = 0;
