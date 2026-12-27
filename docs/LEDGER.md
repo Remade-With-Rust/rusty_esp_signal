@@ -2510,41 +2510,47 @@ certified.
 ## Fewer instructions on the chip's paths, and five bugs (2026-12-26)
 
 The instrument: an RV32IMAC interpreter that counts retired instructions
-exactly, and callgrind on x86-64, over twelve benches built from one source
+exactly, and callgrind on x86-64, over fourteen benches built from one source
 against every commit: the CSI cell's chain on the two Cuenca captures
 (presence; amplitude and phase fused), the vitals estimators on the
 synthetic captures (N = 200 breathing, N = 250 heart), both halves of the
-setup handshake, CCMP over a download and over small frames, the link's
+setup handshake, CCMP over a download, over small frames and over an access
+point's mixed traffic to three stations and to one, the link's
 handshake and its frames, and awkward i8 input (dead subcarriers, spikes,
 gain steps). Each prints a digest of its outputs; every digest is the one of
 the commit before the round. opt-level `s` is what the firmwares ship.
 
 | bench | s, before | s, after | | 3 | z | x86-64, s |
 |---|---|---|---|---|---|---|
-| presence, empty room | 7,600,404 | 5,007,656 | -34.11 % | -29.87 % | -37.79 % | -17.43 % |
-| presence, walk | 8,048,031 | 5,087,427 | -36.79 % | -33.70 % | -39.91 % | -19.53 % |
-| amplitude and phase, walk | 9,147,034 | 6,518,982 | -28.73 % | -25.28 % | -31.54 % | -10.39 % |
+| presence, empty room | 7,600,404 | 4,630,633 | -39.07 % | -29.92 % | -39.12 % | -19.15 % |
+| presence, walk | 8,048,031 | 4,735,532 | -41.16 % | -33.49 % | -40.98 % | -21.08 % |
+| amplitude and phase, walk | 9,147,034 | 6,278,675 | -31.36 % | -24.96 % | -31.68 % | -11.47 % |
 | breathing, N = 200 | 54,245,646 | 20,465,772 | -62.27 % | -62.73 % | -58.61 % | -22.42 % |
 | heart, N = 250 | 50,569,107 | 22,597,171 | -55.31 % | -55.60 % | -52.44 % | -19.37 % |
-| setup, device half | 36,002,290 | 21,673,453 | -39.80 % | -43.85 % | -40.95 % | -39.89 % |
-| setup, browser half | 36,000,249 | 23,533,671 | -34.63 % | -40.24 % | -36.48 % | -35.20 % |
-| CCMP, a download | 23,170,016 | 12,256,386 | -47.10 % | -46.93 % | -47.15 % | -14.27 % |
-| CCMP, small frames | 3,099,273 | 1,892,344 | -38.94 % | -39.24 % | -38.04 % | -12.33 % |
+| setup, device half | 36,002,290 | 21,673,628 | -39.80 % | -43.85 % | -40.95 % | -39.89 % |
+| setup, browser half | 36,000,249 | 23,534,162 | -34.63 % | -40.24 % | -36.48 % | -35.20 % |
+| CCMP, a download | 23,170,016 | 12,022,631 | -48.11 % | -47.97 % | -48.31 % | -15.74 % |
+| CCMP, small frames | 3,099,273 | 1,669,749 | -46.12 % | -46.39 % | -46.35 % | -21.43 % |
 | link handshake | 41,586,483 | 41,586,483 | same | same | +0.22 % | same |
 | link frames | 1,486,274 | 1,486,274 | same | same | same | same |
-| awkward i8 input | 18,826,906 | 9,345,203 | -50.36 % | -50.73 % | -46.06 % | -20.97 % |
+| awkward i8 input | 18,826,906 | 9,634,489 | -48.83 % | -48.51 % | -44.55 % | -20.43 % |
+| CCMP, three stations in bursts and broadcasts | 12,318,619 | 6,586,502 | -46.53 % | -46.50 % | -46.63 % | -13.33 % |
+| CCMP, calls and pings of one station | 15,233,301 | 7,983,282 | -47.59 % | -47.54 % | -47.82 % | -14.82 % |
 
 The link's handshake and frames are controls: this round did not touch them.
+The whole loop of a generated CSI cell (detector, fall, breathing, heart and
+baseline on 1,100 frames of the empty room) went from 117,204,208 to
+50,897,735 (-56.57 %). These are counts of RV32IMAC and x86-64 instructions,
+not times, and none is of an Xtensa or a wasm32 build.
 
 | commit | instructions at `s`, RV32 |
 |---|---|
 | **Roots that started from nothing** | |
 | csi: a subcarrier's amplitude root starts from its neighbour's | -14.75 % (presence, empty room), -13.92 % (presence, walk), -9.13 % (amplitude and phase, walk), -6.08 % (breathing, N = 200), -4.15 % (heart, N = 250) |
 | csi, phase: the wander's roots start from the neighbour's too | -12.81 % (presence, empty room), -12.03 % (presence, walk), -13.24 % (amplitude and phase, walk) |
-| csi: a u64 root takes its high digits from the u32 root | -0.97 % (presence, empty room), -6.72 % (presence, walk), -3.41 % (amplitude and phase, walk), -43.59 % (awkward i8 input) |
+| csi: a u64 root takes its high digits from the u32 root, and the root out of line (two commits, measured together at the end of the round) | -1.27 % (presence, empty room), -7.75 % (presence, walk) |
 | **64-bit arithmetic for values that fit 32** | |
 | csi: the wander's divisions are u32 | -5.30 % (presence, empty room), -5.40 % (presence, walk), -3.13 % (amplitude and phase, walk) |
-| phase: the least-squares residual walked in one u32 | -0.22 % (amplitude and phase, walk) |
 | csi: `normalised` sums its variance in u32 | -3.21 % (presence, empty room), -3.16 % (presence, walk), -1.89 % (amplitude and phase, walk), -1.04 % (breathing, N = 200), -0.70 % (heart, N = 250) |
 | csi: one product and one carry slide the wander's squares | -0.44 % (presence, empty room), -0.43 % (presence, walk), -0.25 % (amplitude and phase, walk) |
 | csi: no floor under a variance that cannot be negative | -1.92 % (presence, empty room), -1.90 % (presence, walk), -1.07 % (amplitude and phase, walk) |
@@ -2553,23 +2559,33 @@ The link's handshake and frames are controls: this round did not touch them.
 | vitals: an autocorrelation in permille by a short division | -35.47 % (breathing, N = 200), -32.96 % (heart, N = 250) |
 | vitals: products added in i32 where the energy says they fit | -5.88 % (breathing, N = 200), -1.75 % (heart, N = 250) |
 | vitals: four lags of the autocorrelation in one pass | -31.83 % (breathing, N = 200), -26.57 % (heart, N = 250) |
-| **CCMP, the cipher's second block** | |
-| ap_core: CCMP enciphers its MAC block with its counter block | -44.32 % (CCMP, a download), -36.77 % (CCMP, small frames) |
-| ap_core: CCMP's running MAC stays in the cipher's pair | -5.00 % (CCMP, a download), -3.43 % (CCMP, small frames) |
+| **CCMP, work the software AES did for nothing** | |
+| ap_core: CCMP enciphers its MAC block with its counter block, and the running MAC stays in the cipher's pair (one change in two commits) | -47.10 % (CCMP, a download), -38.94 % (CCMP, small frames) |
+| ap_core: a run of frames to one station expands its key once | -1.91 % (CCMP, a download), -11.76 % (CCMP, small frames), -3.22 % (three stations), -3.93 % (one station) |
 | **Setup, points and doublings** | |
 | setup: two multiplications share their doublings | -21.84 % (setup, device half), -13.67 % (setup, browser half) |
 | setup: ask the affine point whether it is the identity | -11.60 % (setup, device half), -12.24 % (setup, browser half) |
 | setup: a comb for the products of two fixed points | -12.86 % (setup, device half), -11.83 % (setup, browser half) |
 | setup: the prover's Z and V read the same multiples | -2.14 % (setup, browser half) |
 
-At opt-level 3 the only cost is +0.07 % for the u64 root in an empty room. At
-`z` that step costs +3.19 % there and the comb +0.22 % on the link's handshake, by a
-different choice of what to inline. On x86-64, where 64-bit arithmetic is one
-instruction, some steps cost: the short division +7.0 % and +6.0 % of the
-vitals benches, the i32 products +2.3 % and +1.1 %, the carried squares +2.0 %
-of presence, the wander's roots +4.4 % of the awkward input, the phase
-residual +0.28 %. Every bench but that handshake is still below where it
-began, in all four configurations.
+What it cost. The u64 root out of line gains at `s` and `z` but costs +1.7 %
+of presence at opt-level 3, which no firmware here ships. At `z` the comb
+costs +0.22 % on the link's handshake, by a different choice of what to
+inline. Eight stations served in strict turn, a new key for every frame, pay
++0.36 % for the kept key schedule (+3.3 % on x86-64, where the schedule is a
+few instructions of AES hardware); it takes 368 bytes of RAM in the access
+point. On x86-64, where 64-bit arithmetic is one instruction, some steps
+cost: the short division +7.0 % and +6.0 % of the vitals benches, the i32
+products +2.3 % and +1.1 %, the carried squares +2.0 % of presence, the
+wander's roots +4.4 % of the awkward input. Every bench but that handshake is
+still below where it began, in all four configurations.
+
+Stack. A setup session's device half (`respond`) needs more of it than
+before the round, for the second table of multiples: 4,108 -> 6,732 bytes at
+`s`, 4,448 -> 7,200 at `z`. It was 8,844 and 9,136 until the two table
+builders were put out of line. The browser half: Start 3,772 -> 5,644,
+Finish 4,172 -> 6,716 at `s`. A firmware that answers setup on a task of its
+own should give it that much.
 
 Bugs, each with a test (or CI's own gate) seen to fail without the fix:
 
@@ -2581,7 +2597,8 @@ Bugs, each with a test (or CI's own gate) seen to fail without the fix:
   `rusty_esp_core` and `rusty_esp_mid-core` by git URL while this repo's
   crates take them from crates.io, so the graph held two of each. By
   published version now; `tests/firmware_siblings.rs` reads the manifests, and
-  the four C6 ones build again (`xiao-s3-open-link` was not built here).
+  the four C6 ones build again, and `xiao-s3-open-link` passes
+  `cargo check --release` (not linked here).
 - CI's clippy and rustfmt failures: a range loop in the vitals tests, a
   tuple type in `host-tests/air/tests/station_ht.rs`, and drift in its
   `ccmp.rs`.
@@ -2593,7 +2610,12 @@ red until then. No exception was added. Three advisories against
 `serde_json` 1.0.151, none reachable here, are gone from the workspace's lock
 (1.0.157); the firmwares' own locks still name the older one.
 
-Refuted, with numbers, so they are not tried again: `Ring::pop` reading the
+Refuted, with numbers, so they are not tried again: the phase detector's
+residual in one u32 (-0.22 % of a bench made for it; reverted, because no
+product runs `PhaseDetector`); the u64 root left to the inliner (+6.77 % of
+presence in an empty room at `s`: its loops take registers from the
+subcarrier loop, which never gets there while nobody moves), and `#[cold]` on
+it (-0.42 % of one presence bench, +0.56 % of another); `Ring::pop` reading the
 frame instead of taking it (-0.02 % of the presence chain); the raw I/Q
 copied straight into the frame in `ingest` (+1.54 %: the frame is then moved
 once more); CCMP's XOR a word at a time (-1.09 % at `s` but +2.9 % at 3 and
