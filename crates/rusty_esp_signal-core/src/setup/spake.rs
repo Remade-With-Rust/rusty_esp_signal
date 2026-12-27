@@ -170,6 +170,10 @@ fn ladder<const N: usize>(terms: [(&[ProjectivePoint; 16], &[u8]); N]) -> Projec
 }
 
 /// `p · k + q · l`.
+///
+/// Out of line, as [`mul_add_fixed`] is: each has 3 KB of tables, and inlined
+/// into one caller they stand on the stack side by side.
+#[inline(never)]
 fn mul_add(p: &ProjectivePoint, k: &Scalar, q: &ProjectivePoint, l: &Scalar) -> ProjectivePoint {
     let (mut k, mut l) = (k.to_bytes(), l.to_bytes());
     let out = ladder([(&multiples(p), &k), (&multiples(q), &l)]);
@@ -206,6 +210,7 @@ fn column(scalar: &[u8], i: usize) -> u8 {
 /// a bit of all four is one addition out of the point's [`comb`]. So 63
 /// doublings do for what [`mul_add`] needs 252. Like it, the same operations
 /// in the same order whatever the scalars are.
+#[inline(never)]
 fn mul_add_fixed(
     (p, p_high): (&ProjectivePoint, &Comb),
     k: &Scalar,
@@ -477,7 +482,10 @@ fn prover_keys(
     // the same multiples of the same two points
     let (ys, ns) = (multiples(&y), multiples(&n()));
     let both = |k: &Scalar| {
-        let (mut k, mut l) = (k.to_bytes(), (-secrets.w0 * k).to_bytes());
+        let mut product = -secrets.w0;
+        product *= k;
+        let (mut k, mut l) = (k.to_bytes(), product.to_bytes());
+        product.zeroize();
         let out = encode(&ladder([(&ys, &k), (&ns, &l)]));
         k.zeroize();
         l.zeroize();
@@ -548,7 +556,11 @@ fn respond_inner(
         &verifier.w0,
     ))?;
     // Z = y(X - w0 M), as the sum it is
-    let z = encode(&mul_add(&x, &y, &m(), &-(verifier.w0 * y)))?;
+    let mut product = -verifier.w0;
+    product *= &y;
+    let z = encode(&mul_add(&x, &y, &m(), &product));
+    product.zeroize();
+    let z = z?;
     let v = encode(&(ProjectivePoint::from(verifier.l) * y))?;
     y.zeroize();
     let keys = schedule(context, id_p, id_v, share_p, &share_v, &z, &v, &verifier.w0);
