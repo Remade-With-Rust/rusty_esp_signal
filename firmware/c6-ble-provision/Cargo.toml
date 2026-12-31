@@ -35,12 +35,12 @@ esp-storage = { version = "=0.10.0", features = ["esp32c6"] }
 
 rusty_esp_signal-core = { path = "../../crates/rusty_esp_signal-core", default-features = false, features = ["alloc"] }
 rusty_esp_signal-esp = { path = "../../crates/rusty_esp_signal-esp", default-features = false, features = ["ble"] }
-rusty_esp_core = { version = "0.1.5", default-features = false, features = ["alloc"] }
+rusty_esp_core = { version = "0.1.6", default-features = false, features = ["alloc"] }
 # The device key, and the Track B seams it lives behind: the partition table,
 # a partition as NVS flash, the TRNG. Siblings by published version, as the
 # crates of this repo take them: one `rusty_esp_core` in the graph.
-rusty_esp_mid-core = { version = "0.1.4", default-features = false, features = ["alloc"] }
-rusty_esp_mid-esp = { version = "0.1.4", default-features = false, features = ["esp-hal"] }
+rusty_esp_mid-core = { version = "0.1.5", default-features = false, features = ["alloc"] }
+rusty_esp_mid-esp = { version = "0.1.5", default-features = false, features = ["esp-hal"] }
 
 [profile.release]
 opt-level = "s"

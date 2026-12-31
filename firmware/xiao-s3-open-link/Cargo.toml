@@ -36,8 +36,8 @@ rusty_esp_signal-open = { path = "../../crates/rusty_esp_signal-open", features 
 rusty_esp_signal-core = { path = "../../crates/rusty_esp_signal-core", default-features = false, features = ["alloc"] }
 # the chip's TRNG as the core's Rng, and nothing of the radio
 rusty_esp_signal-esp = { path = "../../crates/rusty_esp_signal-esp", default-features = false, features = ["alloc", "esp-hal"] }
-rusty_esp_mid-core = { version = "0.1.4", default-features = false, features = ["alloc"] }
-rusty_esp_core = { version = "0.1.5", default-features = false, features = ["alloc"] }
+rusty_esp_mid-core = { version = "0.1.5", default-features = false, features = ["alloc"] }
+rusty_esp_core = { version = "0.1.6", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = "s"

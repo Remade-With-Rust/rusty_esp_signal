@@ -121,15 +121,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bs58"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
-dependencies = [
- "tinyvec",
-]
-
-[[package]]
 name = "bt-hci"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1964,15 +1955,15 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_esp_core"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb12b849e7dff56f2b29f05dadfa3254ceaf7c79de6ee9a13a953fb21a0cf4b1"
+checksum = "bd715e236bb1cbfd7f24fce018d5c0a180b73a892a28a1c06223895a3c0d5a18"
 
 [[package]]
 name = "rusty_esp_dsp"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f91657b7de450ebdcc4154c0f309d3468fd99211f185a44ce94dccc19a9b8d4"
+checksum = "998958264a7726c1cbceddccfbcb99cff1b709f1271df7a344411a2b948c7682"
 dependencies = [
  "libm",
  "rusty_esp_core",
@@ -1980,13 +1971,12 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_mid-core"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7eb04e6b44dfbef1fe98463248d690751bbbe1d44df20913624925e8b6d803d"
+checksum = "94be03c246143f8881dd2238e474a53f8bb2af3828a0faa875b4fbb079741373"
 dependencies = [
  "aes-gcm",
  "base64",
- "bs58",
  "ecdsa",
  "mid-signer",
  "mid-types",
@@ -1999,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chacha20poly1305",
  "hkdf",
@@ -2015,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-esp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "embassy-executor",
  "embassy-futures",
@@ -2323,12 +2313,6 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "tinyvec"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "toml_datetime"

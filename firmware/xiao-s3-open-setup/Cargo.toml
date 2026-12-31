@@ -31,9 +31,9 @@ static_cell = "2"
 
 rusty_esp_signal-open = { path = "../../crates/rusty_esp_signal-open", features = ["esp32s3"] }
 rusty_esp_signal-core = { path = "../../crates/rusty_esp_signal-core", default-features = false, features = ["alloc"] }
-rusty_esp_core = { version = "0.1.5", default-features = false, features = ["alloc"] }
-rusty_esp_mid-core = { version = "0.1.4", default-features = false, features = ["alloc"] }
-rusty_esp_mid-esp = { version = "0.1.4", default-features = false, features = ["esp-hal"] }
+rusty_esp_core = { version = "0.1.6", default-features = false, features = ["alloc"] }
+rusty_esp_mid-core = { version = "0.1.5", default-features = false, features = ["alloc"] }
+rusty_esp_mid-esp = { version = "0.1.5", default-features = false, features = ["esp-hal"] }
 # the camera page's HTTP, parsed in place (POST /setup, E7)
 rusty_esp_video-core = { version = "0.1.7", default-features = false }
 
