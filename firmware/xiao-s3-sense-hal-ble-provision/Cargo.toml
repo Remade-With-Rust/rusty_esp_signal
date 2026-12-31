@@ -31,7 +31,7 @@ diag = ["esp-radio/log-04", "esp-println/log-04", "trouble-host/log", "dep:log"]
 # the backends cargo then compiles for this chip. `coex` is the S3's one
 # modem shared by both radios: the join happens while the phone is still
 # connected over BLE, so it can be told the outcome.
-esp-hal = { version = "=1.2.0", features = ["esp32s3", "unstable", "rt"] }
+esp-hal = { version = "1.2.3", features = ["esp32s3", "unstable", "rt"] }
 esp-radio = { version = "=1.0.0-beta.1", features = ["esp32s3", "wifi", "ble", "coex", "unstable"] }
 esp-rtos = { version = "=0.4.0", features = ["esp32s3", "esp-radio", "embassy"] }
 esp-alloc = { version = "=0.11.0", features = ["esp32s3"] }

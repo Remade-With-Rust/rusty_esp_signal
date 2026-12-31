@@ -17,7 +17,7 @@ doctest = false
 [dependencies]
 # No esp-radio: the MAC is the vendored esp-wifi-hal and FoA's lower MAC
 # (rusty_esp_signal-open); esp-rtos is embassy's time.
-esp-hal = { version = "=1.2.0", features = ["esp32s3", "unstable", "rt"] }
+esp-hal = { version = "1.2.3", features = ["esp32s3", "unstable", "rt"] }
 esp-rtos = { version = "=0.4.0", features = ["esp32s3", "embassy"] }
 esp-alloc = { version = "=0.11.0", features = ["esp32s3"] }
 esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32s3"] }

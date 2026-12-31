@@ -46,7 +46,7 @@ esp32s3 = [
 
 [dependencies]
 rusty_esp_signal-core = { workspace = true }
-esp-hal = { version = "=1.2.0", default-features = false, features = ["unstable"], optional = true }
+esp-hal = { version = "1.2.0", default-features = false, features = ["unstable"], optional = true }
 embassy-net = { version = "0.9", default-features = false, features = ["proto-ipv4", "dhcpv4", "udp", "tcp", "medium-ethernet", "auto-icmp-echo-reply"], optional = true }
 embassy-executor = { version = "0.10", optional = true }
 embassy-time = { version = "0.5", optional = true }
