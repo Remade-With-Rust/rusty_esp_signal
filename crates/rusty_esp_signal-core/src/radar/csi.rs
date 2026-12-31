@@ -146,6 +146,9 @@ impl CsiFrame<'_> {
             variance: 0,
         };
         let mut sum: u32 = 0;
+        // Where the next root starts: the last one taken. A channel is smooth
+        // across subcarriers, so it is a few percent off.
+        let mut near: u32 = 128;
         // The valid entries come in CONTIGUOUS ranges, so each range is one
         // slice: a bounds check per range instead of two per subcarrier, and
         // the `2 * k` scaling becomes the walk itself.
@@ -156,8 +159,13 @@ impl CsiFrame<'_> {
             for p in self.iq[2 * r.start..2 * r.end].chunks_exact(2) {
                 let im = i32::from(p[0]);
                 let re = i32::from(p[1]);
-                // |i|,|q| ≤ 128 → 16 · (i² + q²) ≤ 524 288; isqrt ≤ 724.
-                let a = isqrt((16 * (im * im + re * re)) as u32);
+                // |i|,|q| ≤ 128 → 16 · (i² + q²) ≤ 524 288; the root ≤ 724,
+                // and at least 4 unless both are zero.
+                let v = (16 * (im * im + re * re)) as u32;
+                let a = if v == 0 { 0 } else { isqrt_near(v, near) };
+                if a != 0 {
+                    near = a;
+                }
                 f.amplitude[f.count as usize] = a as u16;
                 f.count += 1;
                 sum += a;
@@ -260,6 +268,20 @@ impl Features {
         }
         out.mean = (sum / n32) as u16;
         let mean = i32::from(out.mean);
+        // Every frame of `features` has total ≤ 64 · 724, so this arm is the
+        // one that runs. With total ≤ 65 535 no `a · 1024 · n` above wrapped,
+        // so the ratios are ≥ 0 and their sum S is at most 1024 · n ≤ 65 536.
+        // `Σ (a − mean)² ≤ Σ a² − n · mean² ≤ S² − n · mean²`: under 2^32 for
+        // S ≤ 65 535, and 2^32 − 2^26 for S = 65 536 (n = 64, mean = 1024).
+        if total <= 65_535 {
+            let mut ss: u32 = 0;
+            for &a in &out.amplitude[..n] {
+                let d = i32::from(a) - mean;
+                ss += (d as u32).wrapping_mul(d as u32);
+            }
+            out.variance = ss / n32;
+            return out;
+        }
         let mut ss: u64 = 0;
         for &a in &out.amplitude[..n] {
             let d = i64::from(i32::from(a) - mean).unsigned_abs();
@@ -512,8 +534,15 @@ impl<const W: usize> PresenceDetector<W> {
         let slot = &mut self.ring[self.next];
         for (sc, (&new, old)) in amps.iter().zip(slot[..amps.len()].iter_mut()).enumerate() {
             let (o, x) = (u32::from(*old), u32::from(new));
-            self.sum[sc] = self.sum[sc] - o + x;
-            self.sumsq[sc] = self.sumsq[sc] - u64::from(o * o) + u64::from(x * x);
+            // `x² − o²` is one product, and modulo 2^32 it needs no sign: the
+            // difference of two u16 squares is under 2^32 either way, so the
+            // 2^32 that a negative one is short of is `x < o`. One carry
+            // where taking a square out and putting one in are two.
+            let step = x.wrapping_sub(o);
+            self.sum[sc] = self.sum[sc].wrapping_add(step);
+            self.sumsq[sc] = self.sumsq[sc]
+                .wrapping_add(u64::from(step.wrapping_mul(x + o)))
+                .wrapping_sub(u64::from(x < o) << 32);
             *old = new;
         }
         self.next = (self.next + 1) % W;
@@ -566,13 +595,18 @@ impl<const W: usize> PresenceDetector<W> {
         if n == 0 || W == 0 {
             return 0;
         }
-        let w = W as u64;
+        // `W_FITS_U32_SUM` holds W to 65 536, so the window's length is a u32
+        // and every division by it can be one.
+        let w = W as u32;
         // u32: each term is at most 65 535 * 1000 / 16 = 4 095 937 (std16 is
         // an isqrt of a u32 then divided, and `mean == 0` is skipped), and
         // there are at most MAX_SUBCARRIERS = 64 of them, so the total cannot
         // pass 262 139 968. A u64 add on this core is add + carry-test + a
         // move, once per subcarrier, for range that cannot be reached.
         let mut total: u32 = 0;
+        // The last root taken, where the next starts (`isqrt_near`): the
+        // subcarriers of one room wander alike.
+        let mut near: u32 = 1 << 12;
         for sc in 0..n {
             // Both totals are already correct -- `push` carried them in as
             // the window slid. What used to be W multiply-accumulates per
@@ -593,7 +627,7 @@ impl<const W: usize> PresenceDetector<W> {
             // into `[u64; MAX_SUBCARRIERS]` pairs cost +28.1%, because the
             // array form read-modify-writes memory per element.
             let () = Self::W_FITS_U32_SUM;
-            let sum = u64::from(self.sum[sc]);
+            let sum = self.sum[sc];
             let sumsq = self.sumsq[sc];
             let mean = sum / w;
             if mean == 0 {
@@ -602,7 +636,11 @@ impl<const W: usize> PresenceDetector<W> {
             // Population variance = E[a²] − E[a]² with the mean kept at
             // 1/W resolution: W²·var = W·Σa² − (Σa)². Then std with four
             // fractional bits: isqrt(256 · W²·var) / W = 16 · std.
-            let var_w2 = (w * sumsq).saturating_sub(sum * sum);
+            // Never negative (Cauchy-Schwarz over the W terms both sums hold),
+            // so there is no floor to test for.
+            let square = u64::from(sum) * u64::from(sum);
+            debug_assert!(u64::from(w) * sumsq >= square, "sums of one window");
+            let var_w2 = (u64::from(w) * sumsq).wrapping_sub(square);
             // The u32 root when it fits, which for raw amplitudes (≤ 724,
             // a window std of a few units) it always does on the ledger's
             // captures -- this is the path the ELF census measured. It stops
@@ -612,9 +650,17 @@ impl<const W: usize> PresenceDetector<W> {
             // replica at its peaks. A u64 root takes the rest, exactly.
             let scaled = 256 * var_w2;
             let std16 = if scaled <= u64::from(u32::MAX) {
-                u64::from(isqrt(scaled as u32)) / w
+                let root = if scaled == 0 {
+                    0
+                } else {
+                    // `scaled` is a multiple of 256, so a root is at least 16
+                    near = isqrt_near(scaled as u32, near);
+                    near
+                };
+                root / w
             } else {
-                isqrt64(scaled) / w
+                // the root of a u64 is a u32
+                isqrt64(scaled) as u32 / w
             };
             // `std16 ≤ 65 535` (an isqrt of a u32, then divided) and
             // `mean ≤ 65 535` (a sum of u16 over W, divided by W), so
@@ -622,7 +668,7 @@ impl<const W: usize> PresenceDetector<W> {
             // exact in u32. That turns a runtime 64-bit division, which is a
             // LIBCALL on a 32-bit core, into one `quou`. It ran once per
             // subcarrier on every CSI frame: ~56 libcalls at 20-50 Hz.
-            total += (std16 as u32) * 1000 / ((mean as u32) * 16);
+            total += std16 * 1000 / (mean * 16);
         }
         (total / n as u32).min(u32::from(u16::MAX)) as u16
     }
@@ -632,21 +678,57 @@ impl<const W: usize> PresenceDetector<W> {
 /// D0, 2026-09-02), at the path this module always had.
 pub use rusty_esp_dsp::int::isqrt;
 
+/// [`isqrt`]`(v)` for `v > 0`, by Newton's iteration from `near >= 2`: any
+/// guess, and the better it is the fewer steps.
+///
+/// One step from ANY positive start lands at or above `floor(sqrt(v))` (the
+/// mean of `x` and `v / x` is never below their geometric mean), and from
+/// there the iteration descends to it. So the guess decides the cost and
+/// never the value. `isqrt` has no guess and builds one from `v`'s bit
+/// length, which on a core with no count-leading-zeros instruction (the C6's
+/// RV32IMAC) costs more than the root does from a neighbour's.
+pub(crate) const fn isqrt_near(v: u32, near: u32) -> u32 {
+    debug_assert!(v > 0 && near >= 2);
+    let mut x = (near + v / near) / 2;
+    loop {
+        let y = (x + v / x) / 2;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
 /// `floor(sqrt(v))` for a `u64`, digit by digit.
 ///
 /// Only reached when `256 · W² · var` leaves `u32`, i.e. a window whose
 /// standard deviation is past ~82 amplitude units -- normalised features
-/// during motion. Thirty-two iterations of shifts and compares, no
-/// multiply; on the chip it runs on the few subcarriers in a frame that
+/// during motion. On the chip it runs on the few subcarriers in a frame that
 /// are moving that much, and never on a still room.
+///
+/// The high digits come from [`isqrt`] in one go: with `h` the least even
+/// shift that brings `v >> h` into `u32`, `isqrt(v >> h)` is exactly what the
+/// digit loop holds after those digits. The loop then takes the `h / 2` that
+/// are left -- a handful for the values above, where it used to take all
+/// twenty-odd in 64-bit arithmetic.
+///
+/// Out of line: inlined, its loops take registers from the subcarrier loop of
+/// `compute_wander`, which pays for them on every subcarrier of a still room
+/// and never comes here.
+#[inline(never)]
 #[must_use]
 pub const fn isqrt64(v: u64) -> u64 {
-    let mut rem = v;
-    let mut root: u64 = 0;
-    let mut bit: u64 = 1 << 62;
-    while bit > rem {
-        bit >>= 2;
+    let mut h = 0;
+    while v >> h > u32::MAX as u64 {
+        h += 2;
     }
+    let high = isqrt((v >> h) as u32) as u64;
+    if h == 0 {
+        return high;
+    }
+    let mut root: u64 = high << h;
+    let mut rem = v - ((high * high) << h);
+    let mut bit: u64 = 1 << (h - 2);
     while bit != 0 {
         if rem >= root + bit {
             rem -= root + bit;
@@ -657,6 +739,132 @@ pub const fn isqrt64(v: u64) -> u64 {
         bit >>= 2;
     }
     root
+}
+
+#[cfg(test)]
+mod roots {
+    use super::*;
+
+    /// `isqrt64` as it was: every digit in 64-bit arithmetic.
+    fn all_digits(v: u64) -> u64 {
+        let (mut rem, mut root, mut bit) = (v, 0u64, 1u64 << 62);
+        while bit > rem {
+            bit >>= 2;
+        }
+        while bit != 0 {
+            if rem >= root + bit {
+                rem -= root + bit;
+                root = (root >> 1) + bit;
+            } else {
+                root >>= 1;
+            }
+            bit >>= 2;
+        }
+        root
+    }
+
+    /// The variance in `u32` is the variance in `u64`, for frames of every
+    /// width: noise, one subcarrier alone, flat ones, and totals past the
+    /// range the short form is used in.
+    #[test]
+    fn a_narrow_variance_is_the_wide_one() {
+        let mut s = 11u32;
+        let mut next = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            s >> 16
+        };
+        for round in 0..40_000usize {
+            let n = 1 + round % MAX_SUBCARRIERS;
+            let mut f = Features {
+                amplitude: [0; MAX_SUBCARRIERS],
+                count: n as u8,
+                mean: 0,
+                variance: 0,
+            };
+            let top = [2, 182, 725, 1_100, 65_536][round / 64 % 5];
+            for a in &mut f.amplitude[..n] {
+                *a = (next() % top) as u16;
+            }
+            match round / 320 % 4 {
+                0 => {
+                    // everything on one subcarrier: the widest spread there is
+                    f.amplitude = [0; MAX_SUBCARRIERS];
+                    f.amplitude[round % n] = 1 + (next() % 65_535) as u16;
+                }
+                1 => f.amplitude[..n].fill(1 + (next() % top) as u16 % 1_023),
+                _ => {}
+            }
+            let out = f.normalised();
+            if f.amplitude[..n].iter().all(|&a| a == 0) {
+                assert_eq!(out, f);
+                continue;
+            }
+            let ss: u64 = out.amplitude[..n]
+                .iter()
+                .map(|&a| (i64::from(a) - i64::from(out.mean)).pow(2) as u64)
+                .sum();
+            let want = (ss / n as u64).min(u64::from(u32::MAX));
+            assert_eq!(u64::from(out.variance), want, "round {round}");
+        }
+    }
+
+    #[test]
+    fn isqrt64_is_the_digit_loop() {
+        let check = |v: u64| {
+            let r = isqrt64(v);
+            assert_eq!(r, all_digits(v), "v={v}");
+            assert!(u128::from(r) * u128::from(r) <= u128::from(v), "v={v}");
+        };
+        for b in 0..64 {
+            for d in 0..40u64 {
+                check((1 << b) + d);
+                check((1u64 << b).saturating_sub(d));
+                check(u64::MAX - (d << b));
+            }
+        }
+        for r in [
+            65_535u64,
+            65_536,
+            65_537,
+            1 << 20,
+            (1 << 31) + 1,
+            u32::MAX.into(),
+        ] {
+            check(r * r);
+            check(r * r - 1);
+            check(r * r + 1);
+        }
+        let mut s = 7u64;
+        for _ in 0..300_000 {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            check(s >> (s & 63));
+        }
+    }
+
+    /// The guess never shows in the value.
+    #[test]
+    fn a_root_from_any_neighbour_is_the_root() {
+        // every value an amplitude can take, from guesses good and bad
+        for v in (1..=32_768u32).map(|s| 16 * s) {
+            let want = isqrt(v);
+            for near in [2, 4, 128, 724, want.max(2), want + 1, 65_535, 1 << 31] {
+                assert_eq!(isqrt_near(v, near), want, "v={v} near={near}");
+            }
+        }
+        let mut s = 1u32;
+        for _ in 0..200_000 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (s >> (s & 31)).max(1);
+            assert_eq!(isqrt_near(v, (s >> 7).max(2)), isqrt(v), "v={v}");
+        }
+        for v in [1, 2, 3, 4, u32::MAX - 1, u32::MAX] {
+            for near in [2, 3, 65_535, 65_536, u32::MAX / 2] {
+                assert_eq!(isqrt_near(v, near), isqrt(v), "v={v} near={near}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -713,6 +921,35 @@ mod carried_sums {
                 fresh.wander(),
                 "history leaked into the window at count={count}"
             );
+        }
+    }
+
+    /// After every push both sums are what adding the ring up gives, with the
+    /// whole u16 range stepping up and down through each slot.
+    #[test]
+    fn carried_sums_are_the_ring_added_up() {
+        const W: usize = 7;
+        let mut d = PresenceDetector::<W>::new(Config::default());
+        for k in 0..400u32 {
+            let mut f = feats([52, 64, 9][k as usize / 60 % 3], k);
+            for (i, a) in f.amplitude[..f.count as usize].iter_mut().enumerate() {
+                match (k as usize * 5 + i) % 11 {
+                    0 => *a = 0,
+                    1 | 2 => *a = u16::MAX,
+                    3 => *a = 1,
+                    _ => {}
+                }
+            }
+            d.push(&f, Micros(u64::from(k) * 20_000));
+            for sc in 0..MAX_SUBCARRIERS {
+                let column = d.ring.iter().map(|row| u64::from(row[sc]));
+                assert_eq!(
+                    u64::from(d.sum[sc]),
+                    column.clone().sum::<u64>(),
+                    "{k}/{sc}"
+                );
+                assert_eq!(d.sumsq[sc], column.map(|a| a * a).sum::<u64>(), "{k}/{sc}");
+            }
         }
     }
 

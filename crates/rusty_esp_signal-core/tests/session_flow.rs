@@ -593,6 +593,8 @@ fn a_new_code_and_an_adoption() {
     let mut adoption = [0u8; 400];
     let n = fields.sign_into(&owner, &mut adoption).unwrap();
     let adoption = adoption[..n].to_vec();
+    // a statement on the cable had pinned this owner on a structural check
+    b.identity.put("mid.owner.prov", &[1]).unwrap();
 
     let (mut browser, ready) = b.confirm(CODE, 60).unwrap();
     let mut scan = [0u8; 256];
@@ -614,6 +616,7 @@ fn a_new_code_and_an_adoption() {
         Some(adoption.len())
     );
     assert!(b.identity.get(KV_OWNER_PIN, &mut v).unwrap().is_some());
+    assert_eq!(b.identity.get("mid.owner.prov", &mut v).unwrap(), None);
 
     // the old code no longer opens the device; the new one does
     b.advance(1_000_000);

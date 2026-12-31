@@ -27,6 +27,10 @@ use super::{Context, DEVPUB_LEN, SALT_LEN, Verifier};
 use crate::provision::SCAN_MAX_LEN;
 use crate::wifi::Credentials;
 
+/// The provisional mark of a pin taken without a signature check, as
+/// `rusty_esp_mid_core::settings_adoption` (0.1.4, `alloc` only) spells it.
+const KV_PIN_PROVISIONAL: &str = "mid.owner.prov";
+
 /// A session's longest pause between messages.
 pub const IDLE_TIMEOUT_US: u64 = 60_000_000;
 /// How long the window stays open after a power-on reset or the button.
@@ -491,6 +495,9 @@ impl Device {
             if let Some(adoption) = record.adoption {
                 identity.put(KV_ADOPTION, adoption)?;
                 identity.put(KV_OWNER_PIN, &pin_bytes[..pin_len])?;
+                // this pin rests on a verified signature, unlike one a
+                // statement on the cable may have left marked
+                identity.remove(KV_PIN_PROVISIONAL)?;
             }
             if let Some(v) = record.setup_v {
                 settings.put(key::SETUP_V, v)?;

@@ -52,6 +52,7 @@ use foa::{FoARunner, KeySlot, RetryBehaviour, TxBuffer, TxEndpoint, VirtualInter
 macro_rules! note {
     ($($t:tt)*) => {};
 }
+use ap_core::ccmp::Encapsulator;
 use sta_handshake::GroupKey;
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -359,8 +360,8 @@ fn ccmp(key: &[u8; 16], key_type: KeyType) -> CipherParameters<'_> {
 /// CCMP done here rather than by the hardware (`ap_core::ccmp`), counted.
 /// `false` means the frame must not be sent: the body is still in the clear,
 /// and sending it would put it on the air unprotected.
-fn encapsulate(frame: &mut [u8], temporal_key: &[u8; 16]) -> bool {
-    match ap_core::ccmp::encapsulate(frame, temporal_key) {
+fn encapsulate(with: &mut Encapsulator, frame: &mut [u8], temporal_key: &[u8; 16]) -> bool {
+    match with.encapsulate(frame, temporal_key) {
         Ok(()) => {
             SOFTWARE_CRYPTO.fetch_add(1, Ordering::Relaxed);
             true
@@ -527,6 +528,8 @@ struct AccessPoint {
     /// key slots are still set up, because receiving is decrypted by the
     /// hardware on either interface and that works.
     software_crypto: bool,
+    /// What does it, with the last key it used expanded.
+    encapsulator: Encapsulator,
     group_packet_number: u64,
     rekey_at_us: u64,
     rekey_due: bool,
@@ -568,6 +571,8 @@ impl AccessPoint {
                 *slot = None;
             }
         }
+        // and the encapsulator does not keep the round keys of a station gone
+        self.encapsulator = Encapsulator::new(&self.gtk.key);
         self.held.clear(address);
         self.stations.remove(address);
     }
@@ -714,6 +719,8 @@ impl AccessPoint {
         }
         self.pending_gtk = None;
         self.gtk = gtk;
+        // the retired key's round keys are not kept
+        self.encapsulator = Encapsulator::new(&gtk.key);
         self.gtk_slot_in_use = 1 - self.gtk_slot_in_use;
         self.group_packet_number = 0;
         REKEYS.fetch_add(1, Ordering::Relaxed);
@@ -783,7 +790,7 @@ impl AccessPoint {
         };
         // protected under the pairwise key, so it needs the same treatment as
         // a data frame on an interface the hardware will not encrypt for
-        if software_crypto && !encapsulate(&mut buf[..n], keys.tk()) {
+        if software_crypto && !encapsulate(&mut self.encapsulator, &mut buf[..n], keys.tk()) {
             return;
         }
         let done = self
@@ -1318,7 +1325,7 @@ impl AccessPoint {
         // the duration -- is exactly what 12.5.3.3.3 masks out of the
         // authenticated data, so encrypting now and transmitting after is
         // sound. The fragment number, which is NOT masked, stays 0.
-        if software_crypto && !encapsulate(frame, &key) {
+        if software_crypto && !encapsulate(&mut self.encapsulator, frame, &key) {
             return;
         }
         let retry = if group {
@@ -1993,6 +2000,7 @@ fn host_on<const SOCK: usize>(
             ht: config.ht,
         },
         software_crypto: config.software_crypto.unwrap_or(beside_a_station),
+        encapsulator: Encapsulator::new(&gtk.key),
         stations: Stations::new(),
         peers: [const { None }; MAX_STATIONS],
         pmk,

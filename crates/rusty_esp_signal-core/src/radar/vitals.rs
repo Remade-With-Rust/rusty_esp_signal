@@ -263,6 +263,8 @@ impl<const N: usize> VitalsEstimator<N> {
     pub fn reset(&mut self) {
         self.filled = 0;
         self.next = 0;
+        // the frames of a sample not yet whole belong to the old window too
+        self.acc = [0; MAX_SUBCARRIERS];
         self.acc_n = 0;
         self.count = 0;
         self.since_update = 0;
@@ -341,17 +343,29 @@ impl<const N: usize> VitalsEstimator<N> {
         }
         let mut used = 0u32;
         let mut x = [0i16; N];
+        // In time order the ring is two runs: from the oldest sample to the
+        // end, then from the start. Walking them needs no `% N` per sample.
+        let (newer, older) = self.ring.split_at(self.next.min(N));
         for sc in 0..n_sc {
             // The subcarrier's series in time order, mean removed. The mean
             // is the thing normalised features hold near 1 024 and a body
             // does not move; what is left is the rhythm and the noise.
-            let mut sum: i64 = 0;
-            for f in 0..N {
-                sum += i64::from(self.ring[(self.next + f) % N][sc]);
+            let (first, then) = x.split_at_mut(older.len());
+            let mut sum = 0i32;
+            for (run, rows) in [(first, older), (then, newer)] {
+                for (slot, row) in run.iter_mut().zip(rows) {
+                    *slot = row[sc];
+                    sum = sum.wrapping_add(i32::from(row[sc]));
+                }
             }
-            let mean = (sum / N as i64) as i32;
-            for (f, slot) in x.iter_mut().enumerate() {
-                let v = i32::from(self.ring[(self.next + f) % N][sc]) - mean;
+            // 65 535 samples of an i16 fit an i32; no window is near that
+            let mean = if N <= 65_535 {
+                sum / N as i32
+            } else {
+                (x.iter().map(|&v| i64::from(v)).sum::<i64>() / N as i64) as i32
+            };
+            for slot in &mut x {
+                let v = i32::from(*slot) - mean;
                 *slot = v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             }
             if self.config.highpass > 1 {
@@ -362,12 +376,31 @@ impl<const N: usize> VitalsEstimator<N> {
                 continue;
             }
             used += 1;
-            for (i, lag) in (lo_ext..=hi_ext).enumerate() {
+            // Cauchy-Schwarz: at every lag, and after every term, the sum of
+            // products is at most the energy. So an energy that fits an i32
+            // says an i32 accumulator is exact, for all the lags at once. It
+            // does for every rhythm on a normalised frame (an rms deviation
+            // under 3 276 at N = 200, where the level itself is 1 024).
+            let narrow = energy <= i64::from(i32::MAX);
+            let rho = Rho::<N>::new(energy);
+            let mut lag = lo_ext;
+            while lag <= hi_ext {
+                if narrow && hi_ext - lag >= 3 {
+                    for (j, r) in (lag..).zip(four_dots_narrow(&x, lag)) {
+                        summed[j - lo_ext] += rho.permille(i64::from(r), j);
+                    }
+                    lag += 4;
+                    continue;
+                }
                 // r[lag], corrected for the shrinking overlap so a long lag
                 // is not penalised for having fewer terms: r · N / (N − lag).
-                let r = dot_i16(&x[..N - lag], &x[lag..]);
-                let rho = r * 1000 * N as i64 / ((N - lag) as i64 * energy);
-                summed[i] += rho.clamp(-2000, 2000) as i32;
+                let r = if narrow {
+                    i64::from(dot_narrow(&x[..N - lag], &x[lag..]))
+                } else {
+                    dot_i16(&x[..N - lag], &x[lag..])
+                };
+                summed[lag - lo_ext] += rho.permille(r, lag);
+                lag += 1;
             }
         }
         if used == 0 {
@@ -442,6 +475,138 @@ impl<const N: usize> VitalsEstimator<N> {
     }
 }
 
+/// `r · 1000 · N / ((N − lag) · energy)`, clamped to ±2 000: a lag's sum of
+/// products as permille of the series' own energy, corrected for the overlap.
+///
+/// Numerator and denominator are both past `u32`, and a 64-bit division is a
+/// library call on a 32-bit core, once per lag per subcarrier. But
+/// `|r| ≤ energy`, so the quotient is at most `1000 · N / (N − lag)`: thirteen
+/// bits at the shortest overlap taken here, which the leading bits of both
+/// sides give to within one. A remainder taken in full then settles it, so the value is exact.
+struct Rho<const N: usize> {
+    energy: i64,
+    /// The shift that brings `N · energy` under 2^20; `None` when the energy
+    /// is not a u32 and everything is left to the long division.
+    shift: Option<u32>,
+}
+
+impl<const N: usize> Rho<N> {
+    fn new(energy: i64) -> Self {
+        let shift = u32::try_from(energy).ok().filter(|_| N <= 4_000).map(|e| {
+            let whole = N as u64 * u64::from(e);
+            (64 - whole.leading_zeros()).saturating_sub(20)
+        });
+        Rho { energy, shift }
+    }
+
+    fn permille(&self, r: i64, lag: usize) -> i32 {
+        let left = N - lag;
+        // An overlap under an eighth of the window would leave the leading
+        // bits of its denominator too few.
+        match self.shift {
+            Some(s) if left * 8 >= N => {
+                // |r| ≤ energy < 2^32, and N ≤ 4 000 holds 1000 · N to 2^22
+                let num = u64::from(r.unsigned_abs() as u32) * u64::from(1000 * N as u32);
+                let den = left as u64 * u64::from(self.energy as u32);
+                // `N · energy >> s` is under 2^20, so `num >> s` is under
+                // 1000 · 2^20 and both are u32s.
+                let mut q = (num >> s) as u32 / (den >> s) as u32;
+                let rem = num.wrapping_sub(u64::from(q) * den) as i64;
+                if rem < 0 {
+                    q -= 1;
+                } else if rem as u64 >= den {
+                    q += 1;
+                }
+                let q = q.min(2000) as i32;
+                if r < 0 { -q } else { q }
+            }
+            _ => self.long(r, lag),
+        }
+    }
+
+    fn long(&self, r: i64, lag: usize) -> i32 {
+        let rho = r * 1000 * N as i64 / ((N - lag) as i64 * self.energy);
+        rho.clamp(-2000, 2000) as i32
+    }
+}
+
+/// `Σ a[i] · b[i]` where the caller knows `Σ a² ≤ i32::MAX` and the same of
+/// `b`: exact, without the carry a 64-bit accumulator costs a 32-bit core at
+/// every term.
+fn dot_narrow(a: &[i16], b: &[i16]) -> i32 {
+    let (mut a, mut b) = (a.chunks_exact(4), b.chunks_exact(4));
+    let mut r = 0i32;
+    for (x, y) in a.by_ref().zip(b.by_ref()) {
+        r += i32::from(x[0]) * i32::from(y[0]);
+        r += i32::from(x[1]) * i32::from(y[1]);
+        r += i32::from(x[2]) * i32::from(y[2]);
+        r += i32::from(x[3]) * i32::from(y[3]);
+    }
+    for (&x, &y) in a.remainder().iter().zip(b.remainder()) {
+        r += i32::from(x) * i32::from(y);
+    }
+    r
+}
+
+/// [`dot_narrow`] of `x` with itself at the lags `lag .. lag + 4`, on the same
+/// terms; `lag + 3 < x.len()`.
+///
+/// A sum of its own loads every sample twice for each lag. Neighbouring lags
+/// want the same ones: a sample is loaded once here for four lags, and so is
+/// its partner, which the next lag needs a step later. Each lag's products
+/// are still added oldest first, so each running sum stays under the energy.
+fn four_dots_narrow(x: &[i16], lag: usize) -> [i32; 4] {
+    let n = x.len() - lag - 3;
+    let late = &x[lag..];
+    let (mut r0, mut r1, mut r2, mut r3) = (0i32, 0i32, 0i32, 0i32);
+    // the partners at hand: of the next sample, at the first three lags
+    let (mut y0, mut y1, mut y2) = (i32::from(late[0]), i32::from(late[1]), i32::from(late[2]));
+    let (mut a, mut b) = (&x[..n], &late[3..]);
+    while let (Some((p, a_rest)), Some((q, b_rest))) =
+        (a.split_first_chunk::<4>(), b.split_first_chunk::<4>())
+    {
+        let (v, y3) = (i32::from(p[0]), i32::from(q[0]));
+        r0 += v * y0;
+        r1 += v * y1;
+        r2 += v * y2;
+        r3 += v * y3;
+        let (v, y4) = (i32::from(p[1]), i32::from(q[1]));
+        r0 += v * y1;
+        r1 += v * y2;
+        r2 += v * y3;
+        r3 += v * y4;
+        let (v, y5) = (i32::from(p[2]), i32::from(q[2]));
+        r0 += v * y2;
+        r1 += v * y3;
+        r2 += v * y4;
+        r3 += v * y5;
+        let (v, y6) = (i32::from(p[3]), i32::from(q[3]));
+        r0 += v * y3;
+        r1 += v * y4;
+        r2 += v * y5;
+        r3 += v * y6;
+        (y0, y1, y2) = (y4, y5, y6);
+        (a, b) = (a_rest, b_rest);
+    }
+    for (&v, &y3) in a.iter().zip(b) {
+        let (v, y3) = (i32::from(v), i32::from(y3));
+        r0 += v * y0;
+        r1 += v * y1;
+        r2 += v * y2;
+        r3 += v * y3;
+        (y0, y1, y2) = (y1, y2, y3);
+    }
+    // the shorter lags overlap by up to three samples more
+    let (v0, v1, v2) = (i32::from(x[n]), i32::from(x[n + 1]), i32::from(x[n + 2]));
+    r0 += v0 * y0;
+    r0 += v1 * y1;
+    r0 += v2 * y2;
+    r1 += v0 * y1;
+    r1 += v1 * y2;
+    r2 += v0 * y2;
+    [r0, r1, r2, r3]
+}
+
 /// Subtract a centred moving average of `m` samples from `x`, in place.
 ///
 /// The edges use the average over what is inside the series. `m` even is
@@ -482,6 +647,110 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
+    /// The short division is the long one for every sum a series can have.
+    #[test]
+    fn a_short_rho_is_the_long_one() {
+        fn check<const N: usize>(seed: u64) {
+            let mut s = seed;
+            let mut next = || {
+                s = s
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                s >> 16
+            };
+            for round in 0..60_000u64 {
+                let energy = match round % 8 {
+                    0 => 1 + next() % 40,
+                    1 => u64::from(u32::MAX) - next() % 40,
+                    2 => 1 << (round / 8 % 34),
+                    _ => 1 + (next() >> (16 + next() % 32)),
+                };
+                let rho = Rho::<N>::new(energy as i64);
+                let lag = (next() % N as u64) as usize;
+                let left = (N - lag) as i64;
+                // any |r| ≤ energy, and the ones where the quotient turns over
+                let k = (next() % 2_002) as i64;
+                let turn = k * left * energy as i64 / (1000 * N as i64);
+                for r in [
+                    (next() % (energy + 1)) as i64,
+                    energy as i64,
+                    0,
+                    turn,
+                    turn + 1,
+                    turn - 1,
+                ] {
+                    let r = r.min(energy as i64);
+                    for r in [r, -r] {
+                        assert_eq!(
+                            rho.permille(r, lag),
+                            rho.long(r, lag),
+                            "N={N} energy={energy} lag={lag} r={r}"
+                        );
+                    }
+                }
+            }
+        }
+        check::<2>(1);
+        check::<30>(2);
+        check::<200>(3);
+        check::<250>(4);
+        check::<4000>(5);
+    }
+
+    /// The narrow sum is the wide one wherever its caller may use it, up to
+    /// the bound itself.
+    #[test]
+    fn the_narrow_dot_is_the_wide_one_under_the_energy_bound() {
+        let mut s = 3u32;
+        let mut next = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 16) as i16
+        };
+        let mut used = 0;
+        for round in 0..4_000usize {
+            let n = 1 + round % 251;
+            let shift = round % 15;
+            let mut x: Vec<i16> = (0..n).map(|_| next() >> shift).collect();
+            if round % 9 == 0 {
+                x.fill(if round % 2 == 0 { i16::MIN } else { 46 });
+            }
+            if sum_sq_i16(&x) > i64::from(i32::MAX) {
+                continue;
+            }
+            used += 1;
+            for lag in [0, 1, 2, 3, n / 2, n - 1] {
+                let (a, b) = (&x[..n - lag.min(n)], &x[lag.min(n)..]);
+                assert_eq!(
+                    i64::from(dot_narrow(a, b)),
+                    dot_i16(a, b),
+                    "n={n} lag={lag}"
+                );
+            }
+        }
+        assert!(used > 1_000, "{used} series were in range");
+        // four lags at once are the four alone, for every length and lag
+        for n in 4..=40usize {
+            let x: Vec<i16> = (0..n).map(|_| next() >> 3).collect();
+            for lag in 1..=n - 4 {
+                let four = four_dots_narrow(&x, lag);
+                for (l, r) in (lag..).zip(four) {
+                    assert_eq!(i64::from(r), dot_i16(&x[..n - l], &x[l..]), "n={n} lag={l}");
+                }
+            }
+        }
+        for lag in [1, 2, 60, 96, 199, 246] {
+            let x: Vec<i16> = (0..250).map(|_| next() >> 4).collect();
+            for (l, r) in (lag..).zip(four_dots_narrow(&x, lag)) {
+                assert_eq!(i64::from(r), dot_i16(&x[..250 - l], &x[l..]), "lag={l}");
+            }
+        }
+        // the most a series can hold: 32 767² + 32 767² < 2^31
+        assert_eq!(
+            dot_narrow(&[i16::MAX; 2], &[i16::MAX; 2]),
+            2 * 32_767 * 32_767
+        );
+    }
+
     /// A frame of normalised-scale amplitudes: each subcarrier its own
     /// static level near 1 024, modulated by a rhythm with its own depth
     /// and sign -- a changing path is frequency-selective -- plus noise.
@@ -493,7 +762,7 @@ mod tests {
             variance: 0,
         };
         let mut sum = 0u32;
-        for k in 0..56usize {
+        for (k, amp) in f.amplitude[..56].iter_mut().enumerate() {
             let base = 900.0 + ((k * 37) % 250) as f64;
             let mut v = base;
             for (i, &(hz, depth)) in rhythms.iter().enumerate() {
@@ -508,7 +777,7 @@ mod tests {
             let u = (*seed as f64 / u32::MAX as f64) * 2.0 - 1.0;
             v += u * noise;
             let a = v.round().max(0.0) as u16;
-            f.amplitude[k] = a;
+            *amp = a;
             sum += u32::from(a);
         }
         f.mean = (sum / 56) as u16;
@@ -588,6 +857,37 @@ mod tests {
         let last = out.last().unwrap();
         assert!((i32::from(last.bpm_x10) - 720).abs() <= 15, "{last:?}");
         assert!(last.accepted, "{last:?}");
+    }
+
+    /// A sample is the mean of `decim` frames. The frames of one a reset
+    /// interrupts belong to the old window: they are not in the new one's
+    /// first sample, whoever asked for the reset.
+    #[test]
+    fn a_reset_mid_sample_leaves_nothing_behind() {
+        let cfg = VitalsConfig::breathing(50);
+        let series = |est: &mut VitalsEstimator<200>| {
+            let mut seed = 7u32;
+            (0..1_100u64)
+                .filter_map(|n| {
+                    let mut f = frame(n as f64 / 50.0, &[(0.25, 0.03)], 4.0, &mut seed);
+                    f.count = 52;
+                    est.push(&f, Micros(n * 20_000))
+                })
+                .collect::<Vec<_>>()
+        };
+        let fresh = series(&mut VitalsEstimator::new(cfg));
+        assert!(!fresh.is_empty());
+        for asked in [true, false] {
+            let mut est = VitalsEstimator::<200>::new(cfg);
+            let mut seed = 1u32;
+            for n in 0..3 {
+                est.push(&frame(0.0, &[], 0.0, &mut seed), Micros(n));
+            }
+            if asked {
+                est.reset();
+            }
+            assert_eq!(series(&mut est), fresh, "reset() called: {asked}");
+        }
     }
 
     #[test]

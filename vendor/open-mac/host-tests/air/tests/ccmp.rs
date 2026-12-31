@@ -273,14 +273,19 @@ fn ccmp_encapsulation_agrees_with_an_independent_implementation() {
     assert!(out.status.success(), "interop/ccmp.py failed");
     let theirs: BTreeMap<String, String> = String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .filter_map(|l| {
+            l.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        })
         .collect();
     assert_eq!(theirs.len(), cases.len(), "one answer per frame");
 
     for (name, plain) in &cases {
         let mut ours = plain.clone();
         ccmp::encapsulate(&mut ours, &TK).unwrap_or_else(|e| panic!("{name}: refused {e:?}"));
-        let theirs = theirs.get(name).unwrap_or_else(|| panic!("{name}: no answer"));
+        let theirs = theirs
+            .get(name)
+            .unwrap_or_else(|| panic!("{name}: no answer"));
         assert_eq!(&hex(&ours), theirs, "{name} differs");
         // and the encapsulation is not a no-op: the body changed and a MIC
         // was written, so an agreement cannot be two implementations both

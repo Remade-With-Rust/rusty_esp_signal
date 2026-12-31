@@ -56,7 +56,7 @@
 use rusty_esp_core::error::Result;
 use rusty_esp_core::{Error, Micros};
 
-use super::csi::{CsiFrame, Layout, MAX_SUBCARRIERS, Verdict, isqrt};
+use super::csi::{CsiFrame, Layout, MAX_SUBCARRIERS, Verdict, isqrt_near};
 
 /// Thresholds for a [`PhaseDetector`], in parts per million of circular
 /// variance.
@@ -468,6 +468,10 @@ impl<const W: usize> PhaseDetector<W> {
         }
         let w = W as i32;
         let mut total: u32 = 0;
+        // Each root starts from the last one. In a room at rest every mean
+        // vector is nearly a unit long, so the guess is off by parts in a
+        // thousand; `2 · UNIT` is that length at this root's resolution.
+        let mut near = 2 * UNIT as u32;
         for sc in 0..n {
             // The mean unit vector, each component in −UNIT..=UNIT, so its
             // length is at most UNIT·√2 and the squares fit u32 easily.
@@ -482,7 +486,14 @@ impl<const W: usize> PhaseDetector<W> {
             // |mc|, |ms| ≤ 2^14 (a unit vector to ±1), so mc² + ms² ≤ 2^29
             // and, CAST FIRST, 4× that is 2^31: inside u32, past i32.
             let sq = (mc * mc + ms * ms) as u32;
-            let r = (isqrt(4 * sq) as i32 + 1) / 2;
+            let root = if sq == 0 {
+                0
+            } else {
+                // 4 · sq ≥ 4, so a root is at least 2
+                near = isqrt_near(4 * sq, near);
+                near
+            };
+            let r = (root as i32 + 1) / 2;
             let r = if r > UNIT { UNIT } else { r };
             // ppm of variance: (UNIT − r) · 10^6 / 2^14, and 10^6 / 2^14 is
             // exactly 15 625 / 256. So one u32 multiply and a shift, exact,

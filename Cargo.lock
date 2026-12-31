@@ -236,15 +236,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bs58"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
-dependencies = [
- "tinyvec",
-]
-
-[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2943,15 +2934,15 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_esp_core"
-version = "0.1.3"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8eaa818911d60d6d23bf9cb207228a6eaf6159339e6e5cb85a2dd0e34511f251"
+checksum = "bd715e236bb1cbfd7f24fce018d5c0a180b73a892a28a1c06223895a3c0d5a18"
 
 [[package]]
 name = "rusty_esp_dsp"
-version = "0.1.1"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9301a927de1afec792f07068e9f222a5327ea5d55c4b29c53a29478d2293d951"
+checksum = "998958264a7726c1cbceddccfbcb99cff1b709f1271df7a344411a2b948c7682"
 dependencies = [
  "libm",
  "rusty_esp_core",
@@ -2959,13 +2950,12 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_mid-core"
-version = "0.1.3"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "947d1ad9cfa0658bfbf720a53ae3415af599f0b1c9ea308128364528136c161d"
+checksum = "94be03c246143f8881dd2238e474a53f8bb2af3828a0faa875b4fbb079741373"
 dependencies = [
  "aes-gcm",
  "base64",
- "bs58",
  "ecdsa",
  "mid-signer",
  "mid-types",
@@ -2978,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "rusty_esp_signal-core",
  "rusty_esp_signal-esp",
@@ -2986,7 +2976,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chacha20poly1305",
  "hkdf",
@@ -3002,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-esp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bt-hci",
  "edge-dhcp",
@@ -3027,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-open"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ap_core",
  "edge-dhcp",
@@ -3053,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_esp_signal-web"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "js-sys",
  "rusty_esp_core",
@@ -3177,9 +3167,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3496,21 +3486,6 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "tinyvec"
-version = "1.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb4ebadaa0af04fab11ae01eb5f9fdb5f9c5b875506e210e71c07873528baa7f"
-dependencies = [
- "tinyvec_macros",
-]
-
-[[package]]
-name = "tinyvec_macros"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tlv-rs"

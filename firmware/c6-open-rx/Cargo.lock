@@ -1503,23 +1503,3 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[patch.unused]]
-name = "rusty_esp_dsp"
-version = "0.1.1"
-
-[[patch.unused]]
-name = "rusty_esp_alloc"
-version = "0.1.2"
-
-[[patch.unused]]
-name = "rusty_esp_core"
-version = "0.1.2"
-
-[[patch.unused]]
-name = "rusty_esp_mid-core"
-version = "0.1.2"
-
-[[patch.unused]]
-name = "rusty_esp_mid-esp"
-version = "0.1.2"
