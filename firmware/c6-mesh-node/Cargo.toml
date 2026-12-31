@@ -33,8 +33,8 @@ embassy-time = "0.5"
 # URL here is a second `rusty_esp_core` in the graph (E0308 / E0271).
 rusty_esp_signal-core = { path = "../../crates/rusty_esp_signal-core", default-features = false, features = ["alloc"] }
 rusty_esp_signal-esp = { path = "../../crates/rusty_esp_signal-esp", default-features = false, features = ["esp-radio"] }
-rusty_esp_mid-core = { version = "0.1.2", default-features = false, features = ["alloc"] }
-rusty_esp_core = { version = "0.1.2", default-features = false, features = ["alloc"] }
+rusty_esp_mid-core = { version = "0.1.4", default-features = false, features = ["alloc"] }
+rusty_esp_core = { version = "0.1.5", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = "s"

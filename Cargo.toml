@@ -36,9 +36,9 @@ rusty_esp_signal-esp = { path = "crates/rusty_esp_signal-esp", version = "0.3.1"
 # crates.io rusty_esp_core while this repo took core from git, a fresh resolve
 # held two `rusty_esp_core`s (rusty_esp_iroh's firmware build broke on exactly
 # that, 2026-10-15). A published version cannot move under us.
-rusty_esp_core = { version = "0.1.2", default-features = false }
-rusty_esp_dsp = { version = "0.1.1", default-features = false }
-rusty_esp_mid-core = { version = "0.1.2", default-features = false }
+rusty_esp_core = { version = "0.1.5", default-features = false }
+rusty_esp_dsp = { version = "0.1.3", default-features = false }
+rusty_esp_mid-core = { version = "0.1.4", default-features = false }
 
 # Crypto — RustCrypto only, the same majors as rusty_esp_mid so one P-256 and
 # one SHA-2 exist in a firmware graph. All no_std.
